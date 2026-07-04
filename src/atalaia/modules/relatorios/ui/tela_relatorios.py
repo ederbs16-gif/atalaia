@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
 from atalaia.modules.relatorios import queries
 from atalaia.modules.relatorios.periodo import calcular_periodo
 from atalaia.modules.relatorios.ui.exportador import (
-    exportar_pdf,
     exportar_sugestao_compra,
     imprimir_relatorio,
 )
@@ -249,6 +248,7 @@ class _AbaVendas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._dados: dict = {}
+        self._periodo: tuple[date, date] = (date.today(), date.today())
         self._build()
 
     def _build(self) -> None:
@@ -275,12 +275,11 @@ class _AbaVendas(QWidget):
         self._model = _DictTableModel(["Data", "Qtd Vendas", "Valor Bruto", "Desconto", "Valor Líquido"])
         lay.addWidget(_tabela(self._model))
 
-        # Rodapé
         row_footer = QHBoxLayout()
         btn_print = QPushButton("🖨️ Imprimir")
         btn_print.clicked.connect(lambda: imprimir_relatorio(self, "Vendas por Período"))
         btn_pdf = QPushButton("📄 Exportar PDF")
-        btn_pdf.clicked.connect(lambda: exportar_pdf(self, "Vendas por Período"))
+        btn_pdf.clicked.connect(self._exportar_pdf)
         row_footer.addStretch()
         row_footer.addWidget(btn_print)
         row_footer.addWidget(btn_pdf)
@@ -288,6 +287,7 @@ class _AbaVendas(QWidget):
 
     def gerar(self) -> None:
         ini, fim = self._filtro.periodo()
+        self._periodo = (ini, fim)
         try:
             dados = queries.vendas_por_periodo(ini, fim)
         except Exception as e:
@@ -324,12 +324,72 @@ class _AbaVendas(QWidget):
         ]
         self._model.atualizar(rows)
 
+    def _exportar_pdf(self) -> None:
+        import os
+        import tempfile
+        from datetime import datetime as dt
+        from pathlib import Path
+        from atalaia.utils.pdf_relatorio import gerar_pdf_relatorio, matplotlib_para_bytes
+        try:
+            from atalaia.modules.configuracoes.service import get_dados_empresa
+            empresa = get_dados_empresa().get("nome", "Atalaia")
+        except Exception:
+            empresa = "Atalaia"
+
+        ini, fim = self._periodo
+        periodo_str = f"{ini.strftime('%d/%m/%Y')} a {fim.strftime('%d/%m/%Y')}"
+        dados = self._dados
+
+        kpis = [
+            {"label": "Total Vendas",  "valor": str(dados.get("total_vendas", 0))},
+            {"label": "Valor Líquido", "valor": f"R$ {dados.get('valor_liquido', 0):,.2f}"},
+            {"label": "Ticket Médio",  "valor": f"R$ {dados.get('ticket_medio', 0):,.2f}"},
+        ]
+
+        agrupado = dados.get("agrupado_por_dia", [])
+        rows_tab = [[r["data"], f"R$ {r['valor']:,.2f}"] for r in agrupado]
+        total_liq = dados.get("valor_liquido", 0)
+        totais = ["TOTAL", f"R$ {total_liq:,.2f}"]
+
+        secoes: list[dict] = [
+            {"tipo": "kpis", "itens": kpis},
+        ]
+
+        if _MPL and hasattr(self._canvas, "figure"):
+            try:
+                secoes.append({
+                    "tipo": "grafico",
+                    "titulo": "Evolução de Vendas no Período",
+                    "imagem_bytes": matplotlib_para_bytes(self._canvas.figure),
+                })
+            except Exception:
+                pass
+
+        if rows_tab:
+            secoes.append({
+                "tipo": "tabela",
+                "titulo": "Detalhamento por Dia",
+                "colunas": ["Data", "Valor Líquido"],
+                "dados": rows_tab,
+                "totais": totais,
+                "larguras": [10, 7],
+            })
+
+        try:
+            caminho = Path(tempfile.gettempdir()) / f"vendas_{dt.now():%Y%m%d_%H%M%S}.pdf"
+            gerar_pdf_relatorio("Vendas por Período", periodo_str, secoes, caminho, empresa)
+            os.startfile(str(caminho))
+        except Exception as e:
+            QMessageBox.critical(self, "Erro ao gerar PDF", str(e))
+
 
 # ─── Aba Mais Vendidos ────────────────────────────────────────────────────────
 
 class _AbaMaisVendidos(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._dados: list[dict] = []
+        self._periodo: tuple[date, date] = (date.today(), date.today())
         self._build()
 
     def _build(self) -> None:
@@ -349,7 +409,7 @@ class _AbaMaisVendidos(QWidget):
         btn_print = QPushButton("🖨️ Imprimir")
         btn_print.clicked.connect(lambda: imprimir_relatorio(self, "Produtos Mais Vendidos"))
         btn_pdf = QPushButton("📄 Exportar PDF")
-        btn_pdf.clicked.connect(lambda: exportar_pdf(self, "Produtos Mais Vendidos"))
+        btn_pdf.clicked.connect(self._exportar_pdf)
         row_footer.addStretch()
         row_footer.addWidget(btn_print)
         row_footer.addWidget(btn_pdf)
@@ -357,6 +417,7 @@ class _AbaMaisVendidos(QWidget):
 
     def gerar(self) -> None:
         ini, fim = self._filtro.periodo()
+        self._periodo = (ini, fim)
         try:
             dados = queries.produtos_mais_vendidos(ini, fim)
         except Exception as e:
@@ -379,11 +440,62 @@ class _AbaMaisVendidos(QWidget):
             fig.tight_layout()
             self._canvas.draw()
 
+        self._dados = dados
         rows = [
             [d["nome"], d["categoria"], d["quantidade_total"], f"R$ {d['valor_total']:,.2f}"]
             for d in dados
         ]
         self._model.atualizar(rows)
+
+    def _exportar_pdf(self) -> None:
+        import os
+        import tempfile
+        from datetime import datetime as dt
+        from pathlib import Path
+        from atalaia.utils.pdf_relatorio import gerar_pdf_relatorio, matplotlib_para_bytes
+        try:
+            from atalaia.modules.configuracoes.service import get_dados_empresa
+            empresa = get_dados_empresa().get("nome", "Atalaia")
+        except Exception:
+            empresa = "Atalaia"
+
+        ini, fim = self._periodo
+        periodo_str = f"{ini.strftime('%d/%m/%Y')} a {fim.strftime('%d/%m/%Y')}"
+
+        rows_tab = [
+            [d["nome"], d["categoria"], str(d["quantidade_total"]), f"R$ {d['valor_total']:,.2f}"]
+            for d in self._dados
+        ]
+        total_qtd = sum(d["quantidade_total"] for d in self._dados)
+        total_val = sum(d["valor_total"] for d in self._dados)
+        totais = ["TOTAL", "", str(total_qtd), f"R$ {total_val:,.2f}"]
+
+        secoes: list[dict] = []
+        if _MPL and hasattr(self._canvas, "figure"):
+            try:
+                secoes.append({
+                    "tipo": "grafico",
+                    "titulo": "Top 10 Produtos por Quantidade Vendida",
+                    "imagem_bytes": matplotlib_para_bytes(self._canvas.figure),
+                })
+            except Exception:
+                pass
+
+        secoes.append({
+            "tipo": "tabela",
+            "titulo": "Ranking de Produtos",
+            "colunas": ["Produto", "Categoria", "Qtd Vendida", "Valor Total"],
+            "dados": rows_tab,
+            "totais": totais if rows_tab else None,
+            "larguras": [7, 4, 3, 3],
+        })
+
+        try:
+            caminho = Path(tempfile.gettempdir()) / f"mais_vendidos_{dt.now():%Y%m%d_%H%M%S}.pdf"
+            gerar_pdf_relatorio("Produtos Mais Vendidos", periodo_str, secoes, caminho, empresa)
+            os.startfile(str(caminho))
+        except Exception as e:
+            QMessageBox.critical(self, "Erro ao gerar PDF", str(e))
 
 
 # ─── Aba Estoque Baixo ────────────────────────────────────────────────────────
@@ -410,7 +522,7 @@ class _AbaEstoqueBaixo(QWidget):
         btn_print = QPushButton("🖨️ Imprimir")
         btn_print.clicked.connect(lambda: imprimir_relatorio(self, "Estoque Baixo"))
         btn_pdf = QPushButton("📄 Exportar PDF")
-        btn_pdf.clicked.connect(lambda: exportar_pdf(self, "Estoque Baixo"))
+        btn_pdf.clicked.connect(self._exportar_pdf)
         row_footer.addWidget(btn_sugestao)
         row_footer.addStretch()
         row_footer.addWidget(btn_print)
@@ -437,12 +549,46 @@ class _AbaEstoqueBaixo(QWidget):
             return
         exportar_sugestao_compra(self._itens, parent=self)
 
+    def _exportar_pdf(self) -> None:
+        import os
+        import tempfile
+        from datetime import datetime as dt
+        from pathlib import Path
+        from atalaia.utils.pdf_relatorio import gerar_pdf_relatorio
+        try:
+            from atalaia.modules.configuracoes.service import get_dados_empresa
+            empresa = get_dados_empresa().get("nome", "Atalaia")
+        except Exception:
+            empresa = "Atalaia"
+
+        rows_tab = [
+            [d["nome"], d["categoria"], str(d["estoque_atual"]),
+             str(d["estoque_minimo"]), str(d["diferenca"])]
+            for d in self._itens
+        ]
+        secoes = [{
+            "tipo": "tabela",
+            "titulo": "Produtos com Estoque Abaixo do Mínimo",
+            "colunas": ["Produto", "Categoria", "Atual", "Mínimo", "Diferença"],
+            "dados": rows_tab,
+            "larguras": [6, 4, 2.5, 2.5, 2.5],
+        }]
+
+        try:
+            caminho = Path(tempfile.gettempdir()) / f"estoque_baixo_{dt.now():%Y%m%d_%H%M%S}.pdf"
+            gerar_pdf_relatorio("Estoque Baixo", "Posição atual", secoes, caminho, empresa)
+            os.startfile(str(caminho))
+        except Exception as e:
+            QMessageBox.critical(self, "Erro ao gerar PDF", str(e))
+
 
 # ─── Aba Fluxo de Caixa ──────────────────────────────────────────────────────
 
 class _AbaFluxoCaixa(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._dados: dict = {}
+        self._periodo: tuple[date, date] = (date.today(), date.today())
         self._build()
 
     def _build(self) -> None:
@@ -470,7 +616,7 @@ class _AbaFluxoCaixa(QWidget):
         btn_print = QPushButton("🖨️ Imprimir")
         btn_print.clicked.connect(lambda: imprimir_relatorio(self, "Fluxo de Caixa"))
         btn_pdf = QPushButton("📄 Exportar PDF")
-        btn_pdf.clicked.connect(lambda: exportar_pdf(self, "Fluxo de Caixa"))
+        btn_pdf.clicked.connect(self._exportar_pdf)
         row_footer.addStretch()
         row_footer.addWidget(btn_print)
         row_footer.addWidget(btn_pdf)
@@ -478,6 +624,7 @@ class _AbaFluxoCaixa(QWidget):
 
     def gerar(self) -> None:
         ini, fim = self._filtro.periodo()
+        self._periodo = (ini, fim)
         try:
             dados = queries.fluxo_de_caixa(ini, fim)
         except Exception as e:
@@ -514,6 +661,7 @@ class _AbaFluxoCaixa(QWidget):
             fig.tight_layout()
             self._canvas.draw()
 
+        self._dados = dados
         por_forma = dados.get("por_forma", {})
         rows = [
             [forma.capitalize(), f"R$ {valor:,.2f}"]
@@ -521,12 +669,82 @@ class _AbaFluxoCaixa(QWidget):
         ]
         self._model.atualizar(rows)
 
+    def _exportar_pdf(self) -> None:
+        import os
+        import tempfile
+        from datetime import datetime as dt
+        from pathlib import Path
+        from atalaia.utils.pdf_relatorio import gerar_pdf_relatorio, matplotlib_para_bytes
+        try:
+            from atalaia.modules.configuracoes.service import get_dados_empresa
+            empresa = get_dados_empresa().get("nome", "Atalaia")
+        except Exception:
+            empresa = "Atalaia"
+
+        ini, fim = self._periodo
+        periodo_str = f"{ini.strftime('%d/%m/%Y')} a {fim.strftime('%d/%m/%Y')}"
+        dados = self._dados
+
+        kpis = [
+            {"label": "Total Entradas", "valor": f"R$ {dados.get('entradas_total', 0):,.2f}"},
+            {"label": "Total Saídas",   "valor": f"R$ {dados.get('saidas_total', 0):,.2f}"},
+            {"label": "Saldo",          "valor": f"R$ {dados.get('saldo', 0):,.2f}"},
+        ]
+
+        por_dia = dados.get("por_dia", [])
+        rows_tab = [
+            [r["data"], f"R$ {r['entrada']:,.2f}", f"R$ {r['saida']:,.2f}",
+             f"R$ {r['entrada'] - r['saida']:,.2f}"]
+            for r in por_dia
+        ]
+
+        secoes: list[dict] = [{"tipo": "kpis", "itens": kpis}]
+        if _MPL and hasattr(self._canvas, "figure"):
+            try:
+                secoes.append({
+                    "tipo": "grafico",
+                    "titulo": "Entradas vs Saídas por Dia",
+                    "imagem_bytes": matplotlib_para_bytes(self._canvas.figure),
+                })
+            except Exception:
+                pass
+
+        if rows_tab:
+            secoes.append({
+                "tipo": "tabela",
+                "titulo": "Movimentação Diária",
+                "colunas": ["Data", "Entradas", "Saídas", "Saldo Dia"],
+                "dados": rows_tab,
+                "larguras": [4, 4, 4, 4.5],
+            })
+
+        # Por forma de pagamento
+        por_forma = dados.get("por_forma", {})
+        rows_forma = [[f.capitalize(), f"R$ {v:,.2f}"] for f, v in por_forma.items()]
+        if rows_forma:
+            secoes.append({
+                "tipo": "tabela",
+                "titulo": "Entradas por Forma de Pagamento",
+                "colunas": ["Forma", "Valor"],
+                "dados": rows_forma,
+                "larguras": [8, 8.5],
+            })
+
+        try:
+            caminho = Path(tempfile.gettempdir()) / f"fluxo_caixa_{dt.now():%Y%m%d_%H%M%S}.pdf"
+            gerar_pdf_relatorio("Fluxo de Caixa", periodo_str, secoes, caminho, empresa)
+            os.startfile(str(caminho))
+        except Exception as e:
+            QMessageBox.critical(self, "Erro ao gerar PDF", str(e))
+
 
 # ─── Aba Contas ───────────────────────────────────────────────────────────────
 
 class _AbaContas(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._dados: dict = {}
+        self._periodo: tuple[date, date] = (date.today(), date.today())
         self._build()
 
     def _build(self) -> None:
@@ -576,7 +794,7 @@ class _AbaContas(QWidget):
         btn_print = QPushButton("🖨️ Imprimir")
         btn_print.clicked.connect(lambda: imprimir_relatorio(self, "Contas a Pagar/Receber"))
         btn_pdf = QPushButton("📄 Exportar PDF")
-        btn_pdf.clicked.connect(lambda: exportar_pdf(self, "Contas a Pagar/Receber"))
+        btn_pdf.clicked.connect(self._exportar_pdf)
         row_footer.addStretch()
         row_footer.addWidget(btn_print)
         row_footer.addWidget(btn_pdf)
@@ -584,6 +802,7 @@ class _AbaContas(QWidget):
 
     def gerar(self) -> None:
         ini, fim = self._filtro.periodo()
+        self._periodo = (ini, fim)
         try:
             dados = queries.contas_a_pagar_receber(ini, fim)
         except Exception as e:
@@ -596,11 +815,74 @@ class _AbaContas(QWidget):
         self._cp_pago._lbl_v.setText(f"R$ {pagar['total_pago']:,.2f}")
         self._model_pagar.atualizar_contas(pagar["itens"])
 
+        self._dados = dados
         receber = dados["receber"]
         self._cr_pendente._lbl_v.setText(f"R$ {receber['total_pendente']:,.2f}")
         self._cr_vencido._lbl_v.setText(f"R$ {receber['total_vencido']:,.2f}")
         self._cr_pago._lbl_v.setText(f"R$ {receber['total_pago']:,.2f}")
         self._model_receber.atualizar_contas(receber["itens"])
+
+    def _exportar_pdf(self) -> None:
+        import os
+        import tempfile
+        from datetime import datetime as dt
+        from pathlib import Path
+        from atalaia.utils.pdf_relatorio import gerar_pdf_relatorio
+        try:
+            from atalaia.modules.configuracoes.service import get_dados_empresa
+            empresa = get_dados_empresa().get("nome", "Atalaia")
+        except Exception:
+            empresa = "Atalaia"
+
+        ini, fim = self._periodo
+        periodo_str = f"{ini.strftime('%d/%m/%Y')} a {fim.strftime('%d/%m/%Y')}"
+        dados = self._dados
+
+        def _tabela_contas(grupo: dict, titulo: str) -> dict:
+            rows = [
+                [item["descricao"], item["vencimento"],
+                 f"R$ {item['valor_total']:,.2f}",
+                 f"R$ {item['valor_pago']:,.2f}",
+                 item["status"].replace("_", " ")]
+                for item in grupo.get("itens", [])
+            ]
+            return {
+                "tipo": "tabela",
+                "titulo": titulo,
+                "colunas": ["Descrição", "Vencimento", "Total", "Pago", "Status"],
+                "dados": rows,
+                "larguras": [6, 3, 3, 3, 2.5],
+            }
+
+        pagar   = dados.get("pagar", {})
+        receber = dados.get("receber", {})
+
+        kpis_pagar = [
+            {"label": "Pendente",  "valor": f"R$ {pagar.get('total_pendente', 0):,.2f}"},
+            {"label": "Vencido",   "valor": f"R$ {pagar.get('total_vencido', 0):,.2f}"},
+            {"label": "Pago",      "valor": f"R$ {pagar.get('total_pago', 0):,.2f}"},
+        ]
+        kpis_receber = [
+            {"label": "Pendente",  "valor": f"R$ {receber.get('total_pendente', 0):,.2f}"},
+            {"label": "Vencido",   "valor": f"R$ {receber.get('total_vencido', 0):,.2f}"},
+            {"label": "Pago",      "valor": f"R$ {receber.get('total_pago', 0):,.2f}"},
+        ]
+
+        secoes = [
+            {"tipo": "texto", "conteudo": "<b>Contas a Pagar</b>"},
+            {"tipo": "kpis",  "itens": kpis_pagar},
+            _tabela_contas(pagar, "Detalhamento — Contas a Pagar"),
+            {"tipo": "texto", "conteudo": "<b>Contas a Receber</b>"},
+            {"tipo": "kpis",  "itens": kpis_receber},
+            _tabela_contas(receber, "Detalhamento — Contas a Receber"),
+        ]
+
+        try:
+            caminho = Path(tempfile.gettempdir()) / f"contas_{dt.now():%Y%m%d_%H%M%S}.pdf"
+            gerar_pdf_relatorio("Contas a Pagar/Receber", periodo_str, secoes, caminho, empresa)
+            os.startfile(str(caminho))
+        except Exception as e:
+            QMessageBox.critical(self, "Erro ao gerar PDF", str(e))
 
 
 # ─── TelaRelatorios ───────────────────────────────────────────────────────────
