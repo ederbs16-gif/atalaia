@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from datetime import date
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QPainter
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog
 from PySide6.QtWidgets import QFileDialog, QWidget
@@ -17,7 +17,7 @@ def imprimir_relatorio(widget: QWidget, titulo: str) -> None:
     if dlg.exec() != QPrintDialog.Accepted:
         return
     painter = QPainter(printer)
-    widget.render(painter)
+    widget.render(painter, QPoint())
     painter.end()
 
 
@@ -37,7 +37,7 @@ def exportar_pdf(widget: QWidget, titulo: str, caminho: str | None = None) -> No
     printer.setOutputFileName(caminho)
     printer.setDocName(titulo)
     painter = QPainter(printer)
-    widget.render(painter)
+    widget.render(painter, QPoint())
     painter.end()
 
 
