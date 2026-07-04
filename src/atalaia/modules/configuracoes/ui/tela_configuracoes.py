@@ -36,7 +36,7 @@ from atalaia.modules.configuracoes.backup_service import (
 )
 from atalaia.modules.configuracoes.network_scanner import NetworkScanner
 
-_IDX_SISTEMA = 4
+_IDX_SISTEMA = 5
 
 
 # ─── Utilitários PIX ──────────────────────────────────────────────────────────
@@ -98,11 +98,14 @@ class TelaConfiguracoes(QWidget):
         self.tabs.addTab(self._build_pix(), "💳 PIX")
         self.tabs.addTab(self._build_interface(), "🖥️ Interface")
         self.tabs.addTab(self._build_impressora(), "🖨️ Impressora ESC/POS")
+        self.tabs.addTab(self._build_email(), "📧 E-mail")
         # Aba Sistema: QStackedWidget com página 0 = placeholder, página 1 = conteúdo real
         self._stack_sistema = QStackedWidget()
         self._stack_sistema.addWidget(self._build_sistema_placeholder())
         self._stack_sistema.addWidget(self._build_sistema())
         self.tabs.addTab(self._stack_sistema, "🔧 Sistema")
+        self.tabs.addTab(self._build_clausulas(), "📋 Cláusulas")
+        self.tabs.addTab(self._build_atualizacao(), "🔄 Atualização")
         self.tabs.currentChanged.connect(self._on_aba_mudou)
         lay.addWidget(self.tabs)
 
@@ -298,6 +301,30 @@ class TelaConfiguracoes(QWidget):
     def _build_interface(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+
+        # ── Grupo: Pasta de Documentos ────────────────────────────────────────
+        grp_docs = QGroupBox("Pasta de Documentos")
+        lay_docs = QVBoxLayout(grp_docs)
+
+        lbl_docs = QLabel("Pasta raiz onde curriculos, recibos e contratos serão salvos")
+        lbl_docs.setStyleSheet("color: #aaaacc; font-size: 11px;")
+        lay_docs.addWidget(lbl_docs)
+
+        row_pasta = QHBoxLayout()
+        self.docs_pasta = QLineEdit()
+        self.docs_pasta.setReadOnly(True)
+        self.docs_pasta.setPlaceholderText("Nenhuma pasta configurada")
+        btn_sel_docs = QPushButton("Selecionar Pasta")
+        btn_sel_docs.clicked.connect(self._selecionar_pasta_docs)
+        btn_criar = QPushButton("Verificar / Criar Estrutura")
+        btn_criar.clicked.connect(self._verificar_criar_estrutura)
+        row_pasta.addWidget(self.docs_pasta, 1)
+        row_pasta.addWidget(btn_sel_docs)
+        row_pasta.addWidget(btn_criar)
+        lay_docs.addLayout(row_pasta)
+
+        lay.addWidget(grp_docs)
+
         form = QFormLayout()
 
         self.iface_fonte_geral = QSpinBox()
@@ -339,6 +366,42 @@ class TelaConfiguracoes(QWidget):
         self.iface_prev_label.setStyleSheet(f"font-size: {f}px;")
         self.iface_prev_input.setStyleSheet(f"font-size: {f}px; min-height: {h}px;")
 
+    def _selecionar_pasta_docs(self) -> None:
+        from atalaia.config_local import set_pasta_docs
+        pasta = QFileDialog.getExistingDirectory(self, "Selecionar Pasta de Documentos")
+        if pasta:
+            self.docs_pasta.setText(pasta)
+            set_pasta_docs(pasta)
+
+    def _verificar_criar_estrutura(self) -> None:
+        from atalaia.config_local import get_pasta_docs
+        from atalaia.utils.diretorios import verificar_estrutura, criar_estrutura
+
+        pasta_raiz = get_pasta_docs()
+        if pasta_raiz is None:
+            QMessageBox.warning(self, "Pasta não configurada",
+                                "Selecione uma pasta de documentos primeiro.")
+            return
+
+        status = verificar_estrutura(pasta_raiz)
+        faltando = [k for k, ok in status.items() if not ok]
+
+        if not faltando:
+            QMessageBox.information(self, "Estrutura completa",
+                                    "Estrutura já existe e está completa.")
+            return
+
+        ok, erros = criar_estrutura(pasta_raiz)
+        if erros:
+            QMessageBox.critical(self, "Erro ao criar estrutura",
+                                 "Falha ao criar os diretórios:\n" + "\n".join(erros))
+            return
+
+        QMessageBox.information(
+            self, "Estrutura criada",
+            f"Criados {len(faltando)} diretório(s):\n" + "\n".join(faltando),
+        )
+
     def _salvar_interface(self) -> None:
         self._cfg.set("interface", "fonte_tamanho_geral", str(self.iface_fonte_geral.value()))
         self._cfg.set("interface", "fonte_tamanho_pdv", str(self.iface_fonte_pdv.value()))
@@ -353,40 +416,246 @@ class TelaConfiguracoes(QWidget):
         w = QWidget()
         lay = QVBoxLayout(w)
         form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
 
-        self.imp_ativada = QCheckBox("Impressora ESC/POS ativada")
-        self.imp_porta = QLineEdit()
-        self.imp_porta.setPlaceholderText("ex: COM3")
-        self.imp_modelo = QComboBox()
-        self.imp_modelo.addItems(["EPSON_TM20", "BEMATECH_MP4200", "CUSTOM"])
+        # Modo de conexão
+        self.imp_modo = QComboBox()
+        self.imp_modo.addItem("Simulação (pré-visualização)",  "simulacao")
+        self.imp_modo.addItem("USB",                           "usb")
+        self.imp_modo.addItem("Serial (COM)",                  "serial")
+        self.imp_modo.addItem("Rede (TCP/IP)",                 "network")
+        self.imp_modo.addItem("Windows (impressora do SO)",    "win32")
+        form.addRow("Modo de conexão:", self.imp_modo)
 
-        self.imp_ativada.toggled.connect(lambda ativo: self.imp_porta.setEnabled(ativo))
-        self.imp_ativada.toggled.connect(lambda ativo: self.imp_modelo.setEnabled(ativo))
+        # Largura
+        self.imp_largura = QComboBox()
+        self.imp_largura.addItem("48 colunas (papel 80mm)", "48")
+        self.imp_largura.addItem("32 colunas (papel 58mm)", "32")
+        form.addRow("Largura:", self.imp_largura)
 
-        form.addRow("", self.imp_ativada)
-        form.addRow("Porta:", self.imp_porta)
-        form.addRow("Modelo:", self.imp_modelo)
+        # Cortar papel
+        self.imp_cortar = QCheckBox("Cortar papel ao final")
+        self.imp_cortar.setChecked(True)
+        form.addRow("", self.imp_cortar)
+
         lay.addLayout(form)
 
-        row = QHBoxLayout()
-        btn_testar = QPushButton("Testar")
-        btn_testar.clicked.connect(lambda: QMessageBox.information(self, "Impressora", "Teste ESC/POS em desenvolvimento."))
+        # ── Painel USB ────────────────────────────────────────────────────────
+        self._grp_usb = QGroupBox("USB")
+        form_usb = QFormLayout(self._grp_usb)
+        self.imp_vendor = QLineEdit()
+        self.imp_vendor.setPlaceholderText("ex: 0x0416")
+        self.imp_product = QLineEdit()
+        self.imp_product.setPlaceholderText("ex: 0x0021")
+        form_usb.addRow("Vendor ID:", self.imp_vendor)
+        form_usb.addRow("Product ID:", self.imp_product)
+        btn_detectar = QPushButton("🔍 Detectar impressoras USB")
+        btn_detectar.clicked.connect(self._detectar_usb)
+        form_usb.addRow("", btn_detectar)
+        lay.addWidget(self._grp_usb)
+
+        # ── Painel Serial ─────────────────────────────────────────────────────
+        self._grp_serial = QGroupBox("Serial (COM)")
+        form_ser = QFormLayout(self._grp_serial)
+        self.imp_porta_com = QComboBox()
+        self.imp_porta_com.addItems([f"COM{i}" for i in range(1, 21)])
+        self.imp_baudrate = QComboBox()
+        self.imp_baudrate.addItems(["9600", "19200", "38400", "57600", "115200"])
+        form_ser.addRow("Porta COM:", self.imp_porta_com)
+        form_ser.addRow("Baudrate:", self.imp_baudrate)
+        lay.addWidget(self._grp_serial)
+
+        # ── Painel Rede ───────────────────────────────────────────────────────
+        self._grp_rede = QGroupBox("Rede (TCP/IP)")
+        form_net = QFormLayout(self._grp_rede)
+        self.imp_host = QLineEdit()
+        self.imp_host.setPlaceholderText("ex: 192.168.1.100")
+        self.imp_porta_tcp = QSpinBox()
+        self.imp_porta_tcp.setRange(1, 65535)
+        self.imp_porta_tcp.setValue(9100)
+        form_net.addRow("IP da impressora:", self.imp_host)
+        form_net.addRow("Porta TCP:", self.imp_porta_tcp)
+        lay.addWidget(self._grp_rede)
+
+        # ── Painel Win32 ──────────────────────────────────────────────────────
+        self._grp_win32 = QGroupBox("Impressora Windows")
+        form_win = QFormLayout(self._grp_win32)
+        self.imp_nome_win32 = QLineEdit()
+        self.imp_nome_win32.setPlaceholderText("Nome exato da impressora no Windows")
+        form_win.addRow("Nome:", self.imp_nome_win32)
+        lay.addWidget(self._grp_win32)
+
+        # ── Botões ────────────────────────────────────────────────────────────
+        row_btn = QHBoxLayout()
+        btn_teste = QPushButton("🖨️ Imprimir Página de Teste")
+        btn_teste.clicked.connect(self._imprimir_teste)
         btn_salvar = QPushButton("Salvar Impressora")
         btn_salvar.clicked.connect(self._salvar_impressora)
-        row.addWidget(btn_testar)
-        row.addWidget(btn_salvar)
-        lay.addLayout(row)
+        row_btn.addWidget(btn_teste)
+        row_btn.addWidget(btn_salvar)
+        lay.addLayout(row_btn)
+        lay.addStretch()
+
+        self.imp_modo.currentIndexChanged.connect(self._atualizar_paineis_impressora)
+        self._atualizar_paineis_impressora()
+        return w
+
+    def _atualizar_paineis_impressora(self) -> None:
+        modo = self.imp_modo.currentData()
+        self._grp_usb.setVisible(modo == "usb")
+        self._grp_serial.setVisible(modo == "serial")
+        self._grp_rede.setVisible(modo == "network")
+        self._grp_win32.setVisible(modo == "win32")
+
+    def _detectar_usb(self) -> None:
+        try:
+            import usb.core
+            devs = list(usb.core.find(find_all=True))
+            if not devs:
+                QMessageBox.information(self, "USB", "Nenhum dispositivo USB encontrado.")
+                return
+            linhas = [f"VendorID=0x{d.idVendor:04X}  ProductID=0x{d.idProduct:04X}" for d in devs]
+            QMessageBox.information(self, "Dispositivos USB", "\n".join(linhas))
+        except Exception as e:
+            QMessageBox.warning(self, "Erro USB", str(e))
+
+    def _imprimir_teste(self) -> None:
+        self._salvar_impressora()
+        try:
+            from atalaia.utils.impressora import imprimir_com_preview
+            from atalaia.utils.cupom import imprimir_teste
+            imprimir_com_preview(imprimir_teste)
+        except Exception as e:
+            QMessageBox.critical(self, "Erro", str(e))
+
+    def _salvar_impressora(self) -> None:
+        cfg = self._cfg
+        cfg.set("impressora", "modo",            self.imp_modo.currentData())
+        cfg.set("impressora", "largura_colunas", self.imp_largura.currentData())
+        cfg.set("impressora", "cortar_papel",    "true" if self.imp_cortar.isChecked() else "false")
+        cfg.set("impressora", "vendor_id",       self.imp_vendor.text().strip() or "0x0000")
+        cfg.set("impressora", "product_id",      self.imp_product.text().strip() or "0x0000")
+        cfg.set("impressora", "porta_com",       self.imp_porta_com.currentText())
+        cfg.set("impressora", "baudrate",        self.imp_baudrate.currentText())
+        cfg.set("impressora", "host_rede",       self.imp_host.text().strip())
+        cfg.set("impressora", "porta_rede",      str(self.imp_porta_tcp.value()))
+        cfg.set("impressora", "nome_win32",      self.imp_nome_win32.text().strip())
+        cfg.save()
+        QMessageBox.information(self, "Salvo", "Configurações de impressora salvas.")
+
+    # ── Aba 5: E-mail ─────────────────────────────────────────────────────────
+
+    def _build_email(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+
+        self.email_smtp      = QLineEdit()
+        self.email_smtp.setPlaceholderText("ex: smtp.gmail.com")
+        self.email_porta     = QSpinBox()
+        self.email_porta.setRange(1, 65535)
+        self.email_porta.setValue(587)
+        self.email_tls       = QCheckBox("Usar TLS (STARTTLS)")
+        self.email_tls.setChecked(True)
+        self.email_remetente = QLineEdit()
+        self.email_remetente.setPlaceholderText("seu@email.com")
+        self.email_nome      = QLineEdit()
+        self.email_nome.setPlaceholderText("ex: Papelaria Alfa")
+        self.email_senha     = QLineEdit()
+        self.email_senha.setEchoMode(QLineEdit.Password)
+        self.email_senha.setPlaceholderText("Senha ou senha de aplicativo")
+
+        form.addRow("Servidor SMTP:", self.email_smtp)
+        form.addRow("Porta:", self.email_porta)
+        form.addRow("", self.email_tls)
+        form.addRow("E-mail remetente:", self.email_remetente)
+        form.addRow("Nome exibido:", self.email_nome)
+        form.addRow("Senha:", self.email_senha)
+        lay.addLayout(form)
+
+        grp_atalho = QGroupBox("Atalhos de preenchimento")
+        lay_atalho = QHBoxLayout(grp_atalho)
+        btn_gmail = QPushButton("Usar Gmail")
+        btn_gmail.clicked.connect(lambda: self._preencher_smtp("smtp.gmail.com", 587, True))
+        btn_hotmail = QPushButton("Usar Hotmail / Outlook")
+        btn_hotmail.clicked.connect(lambda: self._preencher_smtp("smtp.office365.com", 587, True))
+        lay_atalho.addWidget(btn_gmail)
+        lay_atalho.addWidget(btn_hotmail)
+        lay_atalho.addStretch()
+        lay.addWidget(grp_atalho)
+
+        row_btns = QHBoxLayout()
+        btn_testar  = QPushButton("Testar Conexão")
+        btn_testar.clicked.connect(self._testar_conexao_email)
+        btn_salvar  = QPushButton("Salvar E-mail")
+        btn_salvar.clicked.connect(self._salvar_email)
+        row_btns.addWidget(btn_testar)
+        row_btns.addWidget(btn_salvar)
+        lay.addLayout(row_btns)
         lay.addStretch()
         return w
 
-    def _salvar_impressora(self) -> None:
-        self._cfg.set("impressora", "escpos_ativada", "true" if self.imp_ativada.isChecked() else "false")
-        self._cfg.set("impressora", "escpos_porta", self.imp_porta.text().strip())
-        self._cfg.set("impressora", "escpos_modelo", self.imp_modelo.currentText())
-        self._cfg.save()
-        QMessageBox.information(self, "Salvo", "Configurações de impressora salvas.")
+    def _preencher_smtp(self, smtp: str, porta: int, tls: bool) -> None:
+        self.email_smtp.setText(smtp)
+        self.email_porta.setValue(porta)
+        self.email_tls.setChecked(tls)
 
-    # ── Aba 5: Sistema (protegida) ────────────────────────────────────────────
+    def _salvar_email(self) -> None:
+        from atalaia.utils.email_sender import salvar_config_email, salvar_senha_email
+        smtp      = self.email_smtp.text().strip()
+        remetente = self.email_remetente.text().strip()
+        if not smtp or not remetente:
+            QMessageBox.warning(self, "Campos obrigatórios",
+                                "Servidor SMTP e E-mail remetente são obrigatórios.")
+            return
+        salvar_config_email(
+            smtp=smtp,
+            porta=self.email_porta.value(),
+            tls=self.email_tls.isChecked(),
+            remetente=remetente,
+            nome=self.email_nome.text().strip(),
+        )
+        senha = self.email_senha.text()
+        if senha:
+            salvar_senha_email(remetente, senha)
+            self.email_senha.clear()
+        QMessageBox.information(self, "Salvo", "Configurações de e-mail salvas.")
+
+    def _testar_conexao_email(self) -> None:
+        import smtplib
+        smtp      = self.email_smtp.text().strip()
+        porta     = self.email_porta.value()
+        tls       = self.email_tls.isChecked()
+        remetente = self.email_remetente.text().strip()
+        senha     = self.email_senha.text()
+
+        if not smtp or not remetente or not senha:
+            QMessageBox.warning(self, "Dados incompletos",
+                                "Preencha SMTP, e-mail remetente e senha antes de testar.")
+            return
+        try:
+            if tls:
+                conn = smtplib.SMTP(smtp, porta, timeout=10)
+                conn.starttls()
+            else:
+                conn = smtplib.SMTP_SSL(smtp, porta, timeout=10)
+            conn.login(remetente, senha)
+            conn.quit()
+            QMessageBox.information(self, "Conexão OK", "Autenticação SMTP bem-sucedida.")
+        except Exception as e:
+            QMessageBox.critical(self, "Falha na conexão", str(e))
+
+    def _carregar_email(self) -> None:
+        cfg = self._cfg
+        self.email_smtp.setText(cfg.get("email", "smtp", ""))
+        porta_str = cfg.get("email", "porta", "587")
+        self.email_porta.setValue(int(porta_str) if porta_str.isdigit() else 587)
+        self.email_tls.setChecked(cfg.get("email", "tls", "true").lower() == "true")
+        self.email_remetente.setText(cfg.get("email", "remetente", ""))
+        self.email_nome.setText(cfg.get("email", "nome", ""))
+
+    # ── Aba 6: Sistema (protegida) ────────────────────────────────────────────
 
     def _build_sistema(self) -> QWidget:
         w = QWidget()
@@ -394,7 +663,7 @@ class TelaConfiguracoes(QWidget):
 
         # Seção: Conexão com Banco
         grp_banco = QGroupBox("Conexão com Banco")
-        form_banco = QFormLayout(grp_banco)
+        form_banco = QFormLayout()
         self.sis_host = QLineEdit()
         self.sis_porta = QSpinBox()
         self.sis_porta.setRange(1, 65535)
@@ -475,7 +744,7 @@ class TelaConfiguracoes(QWidget):
 
         # Seção: Parâmetros
         grp_params = QGroupBox("Parâmetros do Sistema")
-        form_params = QFormLayout(grp_params)
+        form_params = QFormLayout()
         self.sis_validade_orc = QSpinBox()
         self.sis_validade_orc.setRange(1, 365)
         self.sis_validade_orc.setValue(10)
@@ -618,6 +887,86 @@ class TelaConfiguracoes(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "Erro", str(e))
 
+    # ── Aba 7: Cláusulas ──────────────────────────────────────────────────────
+
+    def _build_clausulas(self) -> QWidget:
+        from atalaia.modules.contratos.ui.tela_clausulas import TelaClausulas
+        self._tela_clausulas = TelaClausulas()
+        return self._tela_clausulas
+
+    # ── Aba 8: Atualização ────────────────────────────────────────────────────
+
+    def _build_atualizacao(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+
+        grp = QGroupBox("Repositório GitHub")
+        form = QFormLayout(grp)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+
+        self.atu_owner = QLineEdit()
+        self.atu_owner.setPlaceholderText("ex: meuusuario")
+        self.atu_repo = QLineEdit()
+        self.atu_repo.setPlaceholderText("ex: atalaia")
+        self.atu_token = QLineEdit()
+        self.atu_token.setEchoMode(QLineEdit.Password)
+        self.atu_token.setPlaceholderText("Opcional — somente para repositório privado")
+        self.atu_verificar = QCheckBox("Verificar atualizações ao iniciar")
+        self.atu_verificar.setChecked(True)
+
+        form.addRow("Owner do GitHub:", self.atu_owner)
+        form.addRow("Nome do repositório:", self.atu_repo)
+        form.addRow("Token (opcional):", self.atu_token)
+        form.addRow("", self.atu_verificar)
+        lay.addWidget(grp)
+
+        row = QHBoxLayout()
+        btn_verificar_agora = QPushButton("Verificar Agora")
+        btn_verificar_agora.clicked.connect(self._verificar_atualizacao_agora)
+        btn_salvar = QPushButton("Salvar")
+        btn_salvar.clicked.connect(self._salvar_atualizacao)
+        row.addWidget(btn_verificar_agora)
+        row.addWidget(btn_salvar)
+        lay.addLayout(row)
+        lay.addStretch()
+        return w
+
+    def _salvar_atualizacao(self) -> None:
+        cfg = self._cfg
+        cfg.set("atualizacao", "owner", self.atu_owner.text().strip())
+        cfg.set("atualizacao", "repo", self.atu_repo.text().strip())
+        cfg.set("atualizacao", "token", self.atu_token.text().strip())
+        cfg.set("atualizacao", "verificar_ao_iniciar",
+                "true" if self.atu_verificar.isChecked() else "false")
+        cfg.save()
+        QMessageBox.information(self, "Salvo", "Configurações de atualização salvas.")
+
+    def _verificar_atualizacao_agora(self) -> None:
+        self._salvar_atualizacao()
+        try:
+            from atalaia.utils.atualizacao import verificar_atualizacao
+            info = verificar_atualizacao()
+            if info:
+                QMessageBox.information(
+                    self, "Atualização Disponível",
+                    f"Nova versão disponível: {info['versao']}\n"
+                    f"Arquivo: {info['nome_arquivo']}\n\n"
+                    f"Acesse a tela principal para instalar.",
+                )
+            else:
+                QMessageBox.information(self, "Sem Atualizações",
+                                        "O sistema já está na versão mais recente.")
+        except Exception as e:
+            QMessageBox.critical(self, "Erro", str(e))
+
+    def _carregar_atualizacao(self) -> None:
+        cfg = self._cfg
+        self.atu_owner.setText(cfg.get("atualizacao", "owner", ""))
+        self.atu_repo.setText(cfg.get("atualizacao", "repo", ""))
+        self.atu_verificar.setChecked(
+            cfg.get("atualizacao", "verificar_ao_iniciar", "true").lower() == "true"
+        )
+
     # ── Carregamento inicial ──────────────────────────────────────────────────
 
     def _carregar_todos(self) -> None:
@@ -625,7 +974,9 @@ class TelaConfiguracoes(QWidget):
         self._carregar_pix()
         self._carregar_interface()
         self._carregar_impressora()
+        self._carregar_email()
         self._carregar_sistema()
+        self._carregar_atualizacao()
 
     def _carregar_empresa(self) -> None:
         try:
@@ -657,6 +1008,10 @@ class TelaConfiguracoes(QWidget):
             pass
 
     def _carregar_interface(self) -> None:
+        from atalaia.config_local import get_pasta_docs
+        pasta = get_pasta_docs()
+        self.docs_pasta.setText(str(pasta) if pasta else "")
+
         cfg = self._cfg
         self.iface_fonte_geral.setValue(int(cfg.get("interface", "fonte_tamanho_geral", "11")))
         self.iface_fonte_pdv.setValue(int(cfg.get("interface", "fonte_tamanho_pdv", "14")))
@@ -665,15 +1020,37 @@ class TelaConfiguracoes(QWidget):
 
     def _carregar_impressora(self) -> None:
         cfg = self._cfg
-        ativa = cfg.get("impressora", "escpos_ativada", "false").lower() == "true"
-        self.imp_ativada.setChecked(ativa)
-        self.imp_porta.setEnabled(ativa)
-        self.imp_modelo.setEnabled(ativa)
-        self.imp_porta.setText(cfg.get("impressora", "escpos_porta", ""))
-        modelo = cfg.get("impressora", "escpos_modelo", "EPSON_TM20")
-        idx = self.imp_modelo.findText(modelo)
+        modo = cfg.get("impressora", "modo", "simulacao")
+        idx = self.imp_modo.findData(modo)
         if idx >= 0:
-            self.imp_modelo.setCurrentIndex(idx)
+            self.imp_modo.setCurrentIndex(idx)
+
+        largura = cfg.get("impressora", "largura_colunas", "48")
+        idx_l = self.imp_largura.findData(largura)
+        if idx_l >= 0:
+            self.imp_largura.setCurrentIndex(idx_l)
+
+        self.imp_cortar.setChecked(cfg.get("impressora", "cortar_papel", "true").lower() == "true")
+        self.imp_vendor.setText(cfg.get("impressora", "vendor_id", "0x0000"))
+        self.imp_product.setText(cfg.get("impressora", "product_id", "0x0000"))
+
+        porta_com = cfg.get("impressora", "porta_com", "COM1")
+        idx_c = self.imp_porta_com.findText(porta_com)
+        if idx_c >= 0:
+            self.imp_porta_com.setCurrentIndex(idx_c)
+
+        baud = cfg.get("impressora", "baudrate", "9600")
+        idx_b = self.imp_baudrate.findText(baud)
+        if idx_b >= 0:
+            self.imp_baudrate.setCurrentIndex(idx_b)
+
+        self.imp_host.setText(cfg.get("impressora", "host_rede", "192.168.1.100"))
+        try:
+            self.imp_porta_tcp.setValue(int(cfg.get("impressora", "porta_rede", "9100")))
+        except ValueError:
+            self.imp_porta_tcp.setValue(9100)
+        self.imp_nome_win32.setText(cfg.get("impressora", "nome_win32", ""))
+        self._atualizar_paineis_impressora()
 
     def _carregar_sistema(self) -> None:
         cfg = self._cfg
