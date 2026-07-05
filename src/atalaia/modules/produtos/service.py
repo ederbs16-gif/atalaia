@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -314,6 +314,46 @@ def dar_entrada_estoque(produto_id: int, quantidade: int) -> None:
             ),
             {"qtd": quantidade, "id": produto_id},
         )
+
+
+def ajustar_estoque(produto_id: int, novo_estoque: int, motivo: str = "") -> None:
+    """
+    Atualiza o estoque de um produto para o valor exato informado.
+    Usado exclusivamente na conferência de estoque — não é baixa nem entrada,
+    é ajuste direto. UPDATE atômico; CHECK estoque_atual >= 0 ativo no banco.
+    """
+    if novo_estoque < 0:
+        raise ValueError("Estoque não pode ser negativo.")
+    with get_session() as session:
+        session.execute(
+            update(Produto)
+            .where(Produto.id == produto_id)
+            .values(estoque_atual=novo_estoque)
+        )
+
+
+def get_produtos_para_conferencia(categoria_id: int | None = None) -> list[dict]:
+    """Retorna todos os produtos ativos para a tela de conferência de estoque."""
+    with get_session() as session:
+        stmt = (
+            select(Produto)
+            .where(Produto.ativo == True)  # noqa: E712
+            .order_by(Produto.nome)
+        )
+        if categoria_id:
+            stmt = stmt.where(Produto.categoria_id == categoria_id)
+        produtos = session.execute(stmt).scalars().all()
+        session.expunge_all()
+    return [
+        {
+            "produto_id": p.id,
+            "codigo": p.codigo_barras or "",
+            "nome": p.nome,
+            "unidade": p.unidade_medida,
+            "estoque_sistema": p.estoque_atual,
+        }
+        for p in produtos
+    ]
 
 
 def obter_preco_vigente(produto: Produto, data_referencia: date | None = None) -> Decimal:

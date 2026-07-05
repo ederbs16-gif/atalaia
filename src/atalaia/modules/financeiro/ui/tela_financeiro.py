@@ -229,18 +229,10 @@ class _AbaCaixa(QWidget):
         if not caixa:
             QMessageBox.warning(self, "Aviso", "Nenhum caixa aberto.")
             return
-        resp = QMessageBox.question(
-            self, "Fechar caixa",
-            "Confirma o fechamento do caixa?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if resp == QMessageBox.Yes:
-            try:
-                caixa_service.fechar_caixa(caixa.id)
-                self.atualizar()
-            except Exception as e:
-                QMessageBox.critical(self, "Erro", str(e))
+        from atalaia.modules.financeiro.ui.tela_fechamento_caixa import TelaFechamentoCaixa
+        dlg = TelaFechamentoCaixa(caixa=caixa, forcado=False, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            self.atualizar()
 
 
 # ─── Aba Contas (base reutilizável) ──────────────────────────────────────────

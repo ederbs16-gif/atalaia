@@ -4,7 +4,7 @@ import enum
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, Numeric, String, func
+from sqlalchemy import DateTime, Enum, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from atalaia.db.base import Base
@@ -31,3 +31,12 @@ class Caixa(Base):
     aberto_em: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     fechado_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     observacoes: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    # Campos de conferência de fechamento
+    valor_dinheiro_conferido: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    valor_cartao_conferido: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    valor_pix_conferido: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    total_conferido: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    total_sistema: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    diferenca: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    observacao_fechamento: Mapped[str | None] = mapped_column(Text, nullable=True)

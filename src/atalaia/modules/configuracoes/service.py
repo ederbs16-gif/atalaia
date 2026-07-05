@@ -55,6 +55,18 @@ def get_configs_empresa() -> dict:
     return {k: get_config(k) for k in _PADRAO_EMPRESA}
 
 
+def get_dados_empresa() -> dict:
+    """Retorna dict com campos da empresa formatados para uso no cupom."""
+    d = get_configs_empresa()
+    return {
+        "nome": d.get("nome_empresa", ""),
+        "endereco": d.get("endereco", ""),
+        "telefone": d.get("telefone", ""),
+        "cnpj": d.get("cnpj", "") or None,
+        "mensagem_rodape": "Obrigado pela preferencia!",
+    }
+
+
 def get_configs_pix() -> dict:
     return {k: get_config(k) for k in _PADRAO_PIX}
 

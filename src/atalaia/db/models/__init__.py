@@ -14,6 +14,8 @@ from atalaia.db.models.conta_receber import ContaReceber
 from atalaia.db.models.pagamento_conta_receber import PagamentoContaReceber
 from atalaia.db.models.pagamento_venda import PagamentoVenda
 from atalaia.db.models.devolucao import Devolucao, ItemDevolucao, TipoDevolucaoEnum, StatusDevolucaoEnum
+from atalaia.db.models.documento_gerado import DocumentoGerado, TipoDocumentoEnum, NivelCurriculoEnum
+from atalaia.modules.contratos.models import Contrato, ContratoParte, Clausula, ContratoClausula, Testemunha
 
 __all__ = [
     "Usuario", "Configuracao", "Categoria", "Produto", "Fornecedor",
@@ -26,4 +28,6 @@ __all__ = [
     "ContaReceber", "PagamentoContaReceber",
     "PagamentoVenda",
     "Devolucao", "ItemDevolucao", "TipoDevolucaoEnum", "StatusDevolucaoEnum",
+    "DocumentoGerado", "TipoDocumentoEnum", "NivelCurriculoEnum",
+    "Contrato", "ContratoParte", "Clausula", "ContratoClausula", "Testemunha",
 ]

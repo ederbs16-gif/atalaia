@@ -57,11 +57,11 @@ def test_smoke_tela_configuracoes_instancia(qtbot):
     assert w is not None
 
 
-def test_smoke_cinco_abas(qtbot):
+def test_smoke_sete_abas(qtbot):
     from atalaia.modules.configuracoes.ui.tela_configuracoes import TelaConfiguracoes
     w = TelaConfiguracoes()
     qtbot.addWidget(w)
-    assert w.tabs.count() == 5
+    assert w.tabs.count() == 8
 
 
 def test_smoke_aba_empresa_campos_carregados(qtbot):

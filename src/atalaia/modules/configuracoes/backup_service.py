@@ -121,7 +121,8 @@ def agendar_backup_automatico(app: QApplication) -> QTimer:
         agora = datetime.now()
         alvo = agora.replace(hour=h, minute=m, second=0, microsecond=0)
         if alvo <= agora:
-            alvo = alvo.replace(day=alvo.day + 1)
+            from datetime import timedelta
+            alvo = (alvo + timedelta(days=1)).replace(hour=h, minute=m, second=0, microsecond=0)
         delta = alvo - agora
         return max(int(delta.total_seconds() * 1000), 1000)
 

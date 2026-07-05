@@ -445,6 +445,46 @@ def registrar_devolucao(
         return devolucao
 
 
+def buscar_venda_pendente() -> "Venda | None":
+    """Retorna a venda aberta mais recente do caixa atual, ou None."""
+    caixa = caixa_service.obter_caixa_aberto()
+    if caixa is None:
+        return None
+    with get_session() as session:
+        venda = session.execute(
+            select(Venda)
+            .where(Venda.status == StatusVendaEnum.aberta, Venda.caixa_id == caixa.id)
+            .options(
+                joinedload(Venda.itens).joinedload(ItemVenda.produto),
+                joinedload(Venda.pagamentos),
+                joinedload(Venda.cliente),
+            )
+            .order_by(Venda.id.desc())
+        ).unique().scalar_one_or_none()
+        if venda is not None:
+            session.expunge_all()
+        return venda
+
+
+def listar_produtos_ativos() -> list[dict]:
+    """Lista produtos ativos para o dialog de busca do PDV."""
+    with get_session() as session:
+        produtos = session.execute(
+            select(Produto).where(Produto.ativo == True).order_by(Produto.nome)
+        ).scalars().all()
+        return [
+            {
+                "id": p.id,
+                "codigo": p.codigo_barras or "",
+                "nome": p.nome,
+                "estoque": p.estoque_atual if p.controla_estoque else "—",
+                "preco": float(obter_preco_vigente(p, date.today())),
+                "controla_estoque": p.controla_estoque,
+            }
+            for p in produtos
+        ]
+
+
 def listar_vendas(
     status: str | None = None,
     data_de: date | None = None,
@@ -480,3 +520,41 @@ def obter_venda(venda_id: int) -> Venda:
             raise VendaNaoEncontradaError(f"Venda {venda_id} não encontrada.")
         session.expunge_all()
         return venda
+
+
+def get_dados_cupom(venda_id: int) -> dict:
+    """Monta dicionário completo da venda para geração do cupom."""
+    from datetime import datetime
+    venda = obter_venda(venda_id)
+    totais = calcular_totais(venda_id)
+
+    itens = []
+    for item in venda.itens:
+        nome = item.produto.nome if item.produto else f"Produto #{item.produto_id}"
+        preco = float(item.preco_unitario)
+        qtd = item.quantidade
+        total_item = qtd * preco
+        itens.append({
+            "nome": nome,
+            "quantidade": qtd,
+            "preco_unitario": preco,
+            "desconto_pct": 0.0,
+            "total": total_item,
+        })
+
+    pagamentos = [
+        {"forma": p.forma, "valor": float(p.valor)}
+        for p in venda.pagamentos
+    ]
+
+    return {
+        "numero_venda": str(venda.id).zfill(4),
+        "data_hora": datetime.now(),
+        "cliente": venda.cliente.nome if venda.cliente else None,
+        "itens": itens,
+        "subtotal": float(totais["subtotal"]),
+        "desconto_valor": float(totais["desconto_valor"]),
+        "total": float(totais["total"]),
+        "pagamentos": pagamentos,
+        "troco": float(totais["troco"]),
+    }

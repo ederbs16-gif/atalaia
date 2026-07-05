@@ -1,0 +1,40 @@
+name: Build e Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependências
+        run: |
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build executável
+        env:
+          PYTHONPATH: src
+        run: |
+          pyinstaller atalaia_cliente.spec --noconfirm
+
+      - name: Criar Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Atalaia/Atalaia.exe
+          name: "Atalaia ${{ github.ref_name }}"
+          body: |
+            ## O que há de novo
+            ${{ github.event.head_commit.message }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

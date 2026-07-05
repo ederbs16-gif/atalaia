@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from atalaia.db.session import get_session
 
@@ -273,3 +273,237 @@ def contas_a_pagar_receber(data_inicio: date, data_fim: date) -> dict:
                     "total_pago": total_pago, "itens": itens}
 
         return {"pagar": _resumo_pagar(), "receber": _resumo_receber()}
+
+
+def get_vendas_por_pagamento(data_inicio: date, data_fim: date) -> list[dict]:
+    from atalaia.db.models.pagamento_venda import PagamentoVenda
+    from atalaia.db.models.venda import Venda, StatusVendaEnum
+
+    with get_session() as session:
+        stmt = (
+            select(
+                PagamentoVenda.forma,
+                func.sum(PagamentoVenda.valor).label("total"),
+                func.count(PagamentoVenda.id).label("qtd"),
+            )
+            .join(Venda, PagamentoVenda.venda_id == Venda.id)
+            .where(func.date(Venda.criado_em).between(data_inicio, data_fim))
+            .where(Venda.status == StatusVendaEnum.finalizada)
+            .group_by(PagamentoVenda.forma)
+            .order_by(func.sum(PagamentoVenda.valor).desc())
+        )
+        resultados = session.execute(stmt).all()
+
+    total_geral = sum(float(r.total) for r in resultados) or 1
+    return [
+        {
+            "forma": r.forma,
+            "total": float(r.total),
+            "qtd": r.qtd,
+            "pct": round(float(r.total) / total_geral * 100, 1),
+        }
+        for r in resultados
+    ]
+
+
+def get_mais_vendidos(
+    data_inicio: date,
+    data_fim: date,
+    tipo: str | None = None,
+    categoria_id: int | None = None,
+    limit: int = 20,
+) -> list[dict]:
+    from atalaia.db.models.venda import ItemVenda, Venda, StatusVendaEnum
+    from atalaia.db.models.produto import Produto, TipoEnum
+    from atalaia.db.models.categoria import Categoria
+
+    with get_session() as session:
+        stmt = (
+            select(
+                Produto.nome,
+                Categoria.nome.label("categoria_nome"),
+                func.sum(ItemVenda.quantidade).label("qtd"),
+                func.sum(ItemVenda.quantidade * ItemVenda.preco_unitario).label("total"),
+            )
+            .select_from(ItemVenda)
+            .join(Produto, ItemVenda.produto_id == Produto.id)
+            .join(Venda, ItemVenda.venda_id == Venda.id)
+            .outerjoin(Categoria, Produto.categoria_id == Categoria.id)
+            .where(func.date(Venda.criado_em).between(data_inicio, data_fim))
+            .where(Venda.status == StatusVendaEnum.finalizada)
+        )
+        if tipo == "produto":
+            stmt = stmt.where(Produto.tipo == TipoEnum.produto)
+        elif tipo == "servico":
+            stmt = stmt.where(Produto.tipo == TipoEnum.servico)
+        if categoria_id:
+            stmt = stmt.where(Produto.categoria_id == categoria_id)
+        stmt = (
+            stmt.group_by(Produto.id, Produto.nome, Categoria.nome)
+            .order_by(func.sum(ItemVenda.quantidade * ItemVenda.preco_unitario).desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).all()
+
+    return [
+        {
+            "nome": r.nome,
+            "categoria": r.categoria_nome or "—",
+            "quantidade_total": int(r.qtd),
+            "valor_total": float(r.total),
+        }
+        for r in rows
+    ]
+
+
+def get_curva_abc(
+    data_inicio: date,
+    data_fim: date,
+    tipo: str | None = None,
+    categoria_id: int | None = None,
+) -> list[dict]:
+    from atalaia.db.models.venda import ItemVenda, Venda, StatusVendaEnum
+    from atalaia.db.models.produto import Produto, TipoEnum
+
+    with get_session() as session:
+        stmt = (
+            select(
+                Produto.nome,
+                Produto.codigo_barras,
+                func.sum(ItemVenda.quantidade).label("qtd_vendida"),
+                func.sum(ItemVenda.quantidade * ItemVenda.preco_unitario).label("faturamento"),
+            )
+            .select_from(ItemVenda)
+            .join(Produto, ItemVenda.produto_id == Produto.id)
+            .join(Venda, ItemVenda.venda_id == Venda.id)
+            .where(func.date(Venda.criado_em).between(data_inicio, data_fim))
+            .where(Venda.status == StatusVendaEnum.finalizada)
+        )
+        if tipo == "produto":
+            stmt = stmt.where(Produto.tipo == TipoEnum.produto)
+        elif tipo == "servico":
+            stmt = stmt.where(Produto.tipo == TipoEnum.servico)
+        if categoria_id:
+            stmt = stmt.where(Produto.categoria_id == categoria_id)
+        stmt = (
+            stmt.group_by(Produto.id, Produto.nome, Produto.codigo_barras)
+            .order_by(func.sum(ItemVenda.quantidade * ItemVenda.preco_unitario).desc())
+        )
+        resultados = session.execute(stmt).all()
+
+    total_geral = sum(float(r.faturamento) for r in resultados) or 1
+    acumulado = 0.0
+    itens = []
+    for r in resultados:
+        acumulado += float(r.faturamento)
+        pct_acumulado = acumulado / total_geral * 100
+        classe = "A" if pct_acumulado <= 80 else "B" if pct_acumulado <= 95 else "C"
+        itens.append({
+            "nome": r.nome,
+            "codigo": r.codigo_barras or "",
+            "qtd_vendida": int(r.qtd_vendida),
+            "faturamento": float(r.faturamento),
+            "pct_faturamento": round(float(r.faturamento) / total_geral * 100, 1),
+            "pct_acumulado": round(pct_acumulado, 1),
+            "classe": classe,
+        })
+    return itens
+
+
+def get_posicao_estoque() -> list[dict]:
+    from atalaia.db.models.produto import Produto
+
+    with get_session() as session:
+        stmt = (
+            select(Produto)
+            .where(Produto.ativo == True)  # noqa: E712
+            .order_by(Produto.nome)
+        )
+        produtos = session.execute(stmt).scalars().all()
+        session.expunge_all()
+
+    return [
+        {
+            "nome": p.nome,
+            "codigo": p.codigo_barras or "",
+            "estoque_atual": p.estoque_atual,
+            "estoque_minimo": p.estoque_minimo or 0,
+            "preco_custo": float(p.preco_custo or 0),
+            "preco_venda": float(p.preco_venda),
+            "valor_estoque_custo": float(p.estoque_atual * (p.preco_custo or 0)),
+            "valor_estoque_venda": float(p.estoque_atual * p.preco_venda),
+            "status": (
+                "CRÍTICO" if p.estoque_atual <= 0
+                else "BAIXO" if p.estoque_minimo and p.estoque_atual <= p.estoque_minimo
+                else "OK"
+            ),
+        }
+        for p in produtos
+    ]
+
+
+def get_ticket_medio(
+    data_inicio: date,
+    data_fim: date,
+    tipo: str | None = None,
+    categoria_id: int | None = None,
+) -> dict:
+    from sqlalchemy import exists
+    from atalaia.db.models.venda import ItemVenda, Venda, StatusVendaEnum
+    from atalaia.db.models.produto import Produto, TipoEnum
+
+    with get_session() as session:
+        # Subquery para filtrar por tipo/categoria quando necessário
+        def _filtro_venda(stmt_base):
+            if tipo or categoria_id:
+                subq = select(ItemVenda.venda_id).join(Produto, ItemVenda.produto_id == Produto.id)
+                if tipo == "produto":
+                    subq = subq.where(Produto.tipo == TipoEnum.produto)
+                elif tipo == "servico":
+                    subq = subq.where(Produto.tipo == TipoEnum.servico)
+                if categoria_id:
+                    subq = subq.where(Produto.categoria_id == categoria_id)
+                return stmt_base.where(Venda.id.in_(subq))
+            return stmt_base
+
+        stmt_geral = _filtro_venda(
+            select(
+                func.count(Venda.id).label("qtd_vendas"),
+                func.sum(Venda.total).label("faturamento"),
+                func.avg(Venda.total).label("ticket_medio"),
+                func.max(Venda.total).label("maior_ticket"),
+                func.min(Venda.total).label("menor_ticket"),
+            )
+            .where(func.date(Venda.criado_em).between(data_inicio, data_fim))
+            .where(Venda.status == StatusVendaEnum.finalizada)
+        )
+        geral = session.execute(stmt_geral).one()
+
+        stmt_dia = _filtro_venda(
+            select(
+                func.date(Venda.criado_em).label("dia"),
+                func.count(Venda.id).label("qtd"),
+                func.avg(Venda.total).label("ticket"),
+            )
+            .where(func.date(Venda.criado_em).between(data_inicio, data_fim))
+            .where(Venda.status == StatusVendaEnum.finalizada)
+            .group_by(func.date(Venda.criado_em))
+            .order_by(func.date(Venda.criado_em))
+        )
+        por_dia = session.execute(stmt_dia).all()
+
+    return {
+        "qtd_vendas": geral.qtd_vendas or 0,
+        "faturamento": float(geral.faturamento or 0),
+        "ticket_medio": float(geral.ticket_medio or 0),
+        "maior_ticket": float(geral.maior_ticket or 0),
+        "menor_ticket": float(geral.menor_ticket or 0),
+        "por_dia": [
+            {
+                "dia": str(r.dia),
+                "qtd": r.qtd,
+                "ticket": float(r.ticket),
+            }
+            for r in por_dia
+        ],
+    }

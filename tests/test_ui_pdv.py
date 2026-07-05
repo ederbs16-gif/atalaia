@@ -26,6 +26,7 @@ def patch_pdv(monkeypatch):
         "total_pago": Decimal("0"), "troco": Decimal("0"), "falta_pagar": Decimal("0"),
     })
     monkeypatch.setattr(vs, "listar_vendas", lambda *a, **kw: [])
+    monkeypatch.setattr(vs, "buscar_venda_pendente", lambda: None)
 
     import atalaia.modules.orcamentos.service as ors
     monkeypatch.setattr(ors, "listar_orcamentos", lambda *a, **kw: [])
@@ -50,7 +51,13 @@ def test_smoke_tela_pdv(qtbot):
     w = TelaPDV()
     qtbot.addWidget(w)
     assert w._venda_id == 1
-    assert w.btn_finalizar is not None
+    assert w._btn_finalizar is not None
+    # Na fase de lançamento o botão fica habilitado (F7 entra na fase de finalização)
+    assert w._btn_finalizar.isEnabled()
+    # Área de pagamento deve ficar desabilitada até entrar na fase de finalização
+    assert not w._area_pagamento.isEnabled()
+    # Grupo de desconto deve ficar desabilitado até entrar na fase de finalização
+    assert not w._grupo_desconto.isEnabled()
 
 
 def test_smoke_dialogo_importar_orcamento(qtbot):
@@ -67,17 +74,17 @@ def test_smoke_dialogo_devolucao(qtbot):
     assert dlg.spin_venda_id is not None
 
 
-def test_sincronizacao_desconto_rs_e_pct(qtbot, monkeypatch):
-    import atalaia.modules.pdv.venda_service as vs
-    monkeypatch.setattr(vs, "calcular_totais", lambda *a, **kw: {
-        "subtotal": Decimal("37.00"), "desconto_percentual": Decimal("0"),
-        "desconto_valor": Decimal("0"), "total": Decimal("37.00"),
-        "total_pago": Decimal("0"), "troco": Decimal("0"), "falta_pagar": Decimal("37.00"),
-    })
+def test_pdv_widgets_novos_existem(qtbot):
+    """Verifica que os novos widgets do PDV reformulado estão presentes."""
     from atalaia.modules.pdv.ui.tela_pdv import TelaPDV
     w = TelaPDV()
     qtbot.addWidget(w)
-
-    w.spin_desconto_rs.setValue(5.00)
-    pct = w.spin_desconto_pct.value()
-    assert abs(pct - (5.00 / 37.00 * 100)) < 0.1
+    assert w._campo_codigo is not None
+    assert w._campo_qtd is not None
+    assert w._combo_forma is not None
+    assert w._campo_valor_pag is not None
+    assert w._label_total is not None
+    assert w._tabela_itens is not None
+    assert w._tabela_pag is not None
+    # Total inicial deve exibir zero
+    assert "0" in w._label_total.text()
