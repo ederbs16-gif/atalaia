@@ -61,7 +61,7 @@ def test_smoke_sete_abas(qtbot):
     from atalaia.modules.configuracoes.ui.tela_configuracoes import TelaConfiguracoes
     w = TelaConfiguracoes()
     qtbot.addWidget(w)
-    assert w.tabs.count() == 8
+    assert w.tabs.count() == 7
 
 
 def test_smoke_aba_empresa_campos_carregados(qtbot):

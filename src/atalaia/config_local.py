@@ -23,6 +23,7 @@ _DEFAULTS: dict[str, dict[str, str]] = {
         "fonte_tamanho_pdv": "14",
         "fonte_tamanho_titulo": "16",
         "campo_altura_minima": "30",
+        "tema": "Escuro Padrão",
     },
     "impressora": {
         "modo": "simulacao",           # simulacao | usb | serial | network | win32
@@ -133,6 +134,18 @@ def get_config_atualizacao() -> dict:
     cfg = ConfigLocal.instancia()
     chaves = ["owner", "repo", "token", "verificar_ao_iniciar", "ultimo_check"]
     return {k: cfg.get("atualizacao", k) for k in chaves}
+
+
+def get_tema_atual() -> str:
+    """Retorna o nome do tema visual salvo em config.ini."""
+    return ConfigLocal.instancia().get("interface", "tema", "Escuro Padrão")
+
+
+def set_tema(nome: str) -> None:
+    """Salva o nome do tema em config.ini e persiste."""
+    c = ConfigLocal.instancia()
+    c.set("interface", "tema", nome)
+    c.save()
 
 
 def set_pasta_docs(caminho: str | Path) -> None:

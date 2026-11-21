@@ -8,28 +8,9 @@ from atalaia.version import APP_NAME, APP_DESC, __version__
 def main():
     app = QApplication(sys.argv)
 
-    cfg = ConfigLocal.instancia()
-    fonte = cfg.get("interface", "fonte_tamanho_geral", "11")
-    altura = cfg.get("interface", "campo_altura_minima", "30")
-
-    app.setStyleSheet(f"""
-        QWidget {{ font-size: {fonte}px; }}
-        QPushButton {{ font-size: {fonte}px; min-height: {altura}px; padding: 4px 12px; }}
-        QLineEdit {{ font-size: {fonte}px; min-height: {altura}px; }}
-        QComboBox {{ font-size: {fonte}px; min-height: {altura}px; }}
-        QSpinBox {{ font-size: {fonte}px; min-height: {altura}px; }}
-        QDoubleSpinBox {{ font-size: {fonte}px; min-height: {altura}px; }}
-        QTableView {{ font-size: {int(fonte) - 1}px; }}
-        QTabBar::tab {{ font-size: {fonte}px; min-height: {altura}px; padding: 4px 16px; }}
-        QGroupBox {{ font-size: {fonte}px; }}
-        QToolTip {{
-            background-color: #2d2d2d;
-            color: #ffffff;
-            border: 1px solid #555;
-            padding: 4px;
-            font-size: 12px;
-        }}
-    """)
+    from atalaia.utils.temas import get_tema, gerar_stylesheet
+    from atalaia.config_local import get_tema_atual
+    app.setStyleSheet(gerar_stylesheet(get_tema(get_tema_atual())))
 
     # ── Splash screen ──────────────────────────────────────────────────────────
     from atalaia.ui.splash import AtalaiaSplash

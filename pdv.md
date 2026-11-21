@@ -1,208 +1,555 @@
-Carregue @CLAUDE.md antes de começar. Este prompt cria o módulo PDV completo. Módulos já prontos: Produtos, Clientes, Orçamentos (status 'aprovado' aguarda importação pelo PDV), Financeiro (Caixa obrigatório para vender). Última migration: f4e5121a3a16.
+# PROMPT — PDV: Reformulação Completa de Layout e Fluidez de Operação
 
-CONTEXTO DE NEGÓCIO
-- PDV é o único ponto de entrada de dinheiro e baixa de estoque
-- Caixa deve estar aberto para permitir qualquer venda
-- Venda pode ser anônima (cliente opcional) ou vinculada a cliente
-- Produto adicionado por leitor de código de barras ou busca por nome
-- Desconto em valor fixo (R$) ou percentual (%) com conversão automática entre os dois
-- Pagamento misto: uma venda pode ter múltiplas formas de pagamento
-- Troco calculado automaticamente quando pagamento em dinheiro excede o total
-- Impressora ESC/POS preparada mas desabilitada por enquanto (configuração futura)
-- PDV abre em tela cheia (F11/showFullScreen), ESC ou botão sai do modo quiosque
+## Contexto
+Projeto Atalaia em `C:\atalaia`. Stack: Python 3.11+, PySide6, MySQL, SQLAlchemy 2.x.
+Ambiente: `.venv` ativado, `$env:PYTHONPATH = "src"` obrigatório. Rode `@CLAUDE.md` antes de começar.
 
-PARTE 1 — Models e migration
+Leia antes de qualquer edição (arquivos completos):
+- `src/atalaia/modules/pdv/ui/tela_pdv.py`
+- `src/atalaia/modules/pdv/service.py` (ou equivalente)
+- `src/atalaia/modules/pdv/models.py` (ou equivalente)
+- `src/atalaia/config_local.py`
 
-1. Adicionar campos em src/atalaia/db/models/venda.py:
-   - forma_pagamento_principal: ENUM('dinheiro','pix','debito','credito'), nullable (para relatórios rápidos)
-   - caixa_id: INT, nullable, FK para caixas.id
+Use `think hard`. Este prompt reformula o PDV integralmente: layout, fluxo de
+operação, teclas de atalho, busca de produto, pagamento misto e recuperação
+de venda interrompida.
 
-2. Criar src/atalaia/db/models/pagamento_venda.py com PagamentoVenda (tabela pagamentos_venda):
-   - id: INT, PK, autoincrement
-   - venda_id: INT, NOT NULL, FK para vendas.id
-   - forma: ENUM('dinheiro','pix','debito','credito'), NOT NULL
-   - valor: DECIMAL(10,2), NOT NULL (CHECK: valor > 0)
-   - criado_em: DATETIME, NOT NULL, server_default=func.now()
-   - relationship: venda (Venda, back_populates='pagamentos')
+---
 
-3. Criar src/atalaia/db/models/devolucao.py com dois modelos:
+## PARTE 1 — Recuperação de venda interrompida (persistence)
 
-   Devolucao (tabela devolucoes):
-   - id: INT, PK, autoincrement
-   - venda_id: INT, NOT NULL, FK para vendas.id
-   - tipo: ENUM('troca', 'reembolso'), NOT NULL
-   - motivo: VARCHAR(500), NOT NULL
-   - valor_reembolso: DECIMAL(10,2), NOT NULL, default 0
-   - forma_reembolso: ENUM('dinheiro','pix','debito','credito'), nullable
-   - status: ENUM('pendente','concluida'), NOT NULL, default 'pendente'
-   - criado_em: DATETIME, NOT NULL, server_default=func.now()
-   - relationship: venda (Venda), itens (list[ItemDevolucao], cascade all delete-orphan)
+Esta é a funcionalidade mais crítica e deve ser implementada PRIMEIRO, pois
+afeta o modelo de dados.
 
-   ItemDevolucao (tabela itens_devolucao):
-   - id: INT, PK, autoincrement
-   - devolucao_id: INT, NOT NULL, FK para devolucoes.id
-   - produto_id: INT, NOT NULL, FK para produtos.id
-   - quantidade: INT, NOT NULL (CHECK: quantidade > 0)
-   - produto_substituto_id: INT, nullable, FK para produtos.id (usado em troca)
-   - relationship: devolucao, produto, produto_substituto
+### 1.1 Estado da venda em andamento
 
-4. Adicionar em Venda: relationship pagamentos (list[PagamentoVenda]), relationship devolucoes (list[Devolucao]).
+Verificar se a tabela de vendas já tem um campo de status. Se não:
 
-5. Gerar migration alembic revision --autogenerate -m "cria modulo pdv pagamentos e devolucoes". Mostrar conteúdo completo antes de rodar alembic upgrade head. Confirmar down_revision = 'f4e5121a3a16'.
+```bash
+alembic revision --autogenerate -m "add_status_venda_e_pagamentos_parciais"
+```
 
-6. Não rodar alembic upgrade head ainda.
+A migration deve garantir:
+- `vendas.status`: ENUM ou VARCHAR com valores `'em_andamento'`, `'em_finalizacao'`, `'finalizada'`, `'cancelada'`
+- `vendas.status` padrão: `'em_andamento'`
+- Tabela `pagamentos_venda` (se não existir): registra cada pagamento parcial
+  - `id`, `venda_id` FK, `forma` (dinheiro/pix/cartao_debito/cartao_credito),
+    `valor`, `criado_em`
 
-PARTE 2 — Service
+Revisar migration antes de aplicar.
 
-7. Criar src/atalaia/modules/pdv/__init__.py (vazio).
+### 1.2 Persistência em tempo real
 
-8. Criar src/atalaia/modules/pdv/exceptions.py:
-   - PDVError(Exception)
-   - CaixaNaoAbertoError (importar de financeiro.exceptions ou redefinir)
-   - VendaNaoEncontradaError
-   - VendaJaFinalizadaError
-   - EstoqueInsuficienteError (importar de produtos.exceptions)
-   - PagamentoInsuficienteError (soma dos pagamentos < total da venda)
-   - DescontoInvalidoError (desconto maior que o total)
-   - DevolucaoInvalidaError (quantidade devolvida maior que comprada)
+A cada item adicionado/removido da venda, persistir imediatamente no banco.
+A venda deve existir no banco desde o primeiro item adicionado, com
+`status='em_andamento'`.
 
-9. Criar src/atalaia/modules/pdv/venda_service.py:
+```python
+# Em service.py — chamar após cada modificação na venda:
+def salvar_estado_venda(venda_id: int, itens: list[dict]) -> None:
+    """Atualiza os itens da venda em andamento no banco."""
+    # UPDATE atômico dos itens da venda atual
+```
 
-   - iniciar_venda(cliente_id: int | None) -> Venda:
-     * Verifica caixa aberto via caixa_service.obter_caixa_aberto() (CaixaNaoAbertoError se None)
-     * Cria Venda com status='aberta', caixa_id do caixa aberto
+Ao registrar um pagamento parcial:
+```python
+def registrar_pagamento_parcial(venda_id: int, forma: str, valor: float) -> None:
+    """Insere em pagamentos_venda e atualiza status para 'em_finalizacao'."""
+```
 
-   - importar_orcamento(venda_id: int, orcamento_id: int) -> Venda:
-     * Orcamento deve ter status 'aberto' ou 'aprovado'
-     * Copia itens do orçamento para a venda (preco_unitario congelado no orçamento)
-     * Seta orcamento.status = 'aprovado' se ainda estava 'aberto'
-     * Vincula orcamento_id na venda
+### 1.3 Detecção e recuperação ao iniciar o PDV
 
-   - adicionar_item(venda_id: int, produto_id: int, quantidade: int) -> ItemVenda:
-     * Venda deve estar 'aberta'
-     * preco_unitario = obter_preco_vigente(produto, date.today())
-     * Verifica estoque disponível (produto.estoque_atual >= quantidade) mas NÃO baixa ainda (só ao finalizar)
+Em `tela_pdv.py`, no `__init__` ou `showEvent`, verificar vendas pendentes:
 
-   - remover_item(item_id: int) -> None: só em venda 'aberta'
+```python
+def _verificar_venda_pendente(self):
+    from atalaia.modules.pdv.service import buscar_venda_pendente
+    venda = buscar_venda_pendente()  # busca status IN ('em_andamento','em_finalizacao')
+    if not venda:
+        return
 
-   - aplicar_desconto(venda_id: int, valor: Decimal | None, percentual: Decimal | None) -> Venda:
-     * Aceita valor OU percentual (pelo menos um deve ser fornecido)
-     * Se valor fornecido: calcula percentual = (valor / subtotal) * 100
-     * Se percentual fornecido: calcula valor = subtotal * (percentual / 100)
-     * Valida que desconto não excede subtotal (DescontoInvalidoError)
-     * Respeita validar_desconto() por produto se desconto_percentual excede limite do produto
-     * Atualiza desconto_percentual na venda
+    if venda.status == 'em_finalizacao':
+        # Recuperação automática — sem pergunta
+        self._restaurar_venda(venda)
+        QMessageBox.information(self, "Venda Restaurada",
+            f"Venda #{venda.id} restaurada automaticamente.\n"
+            f"Já pago: R$ {venda.total_pago:.2f}  |  "
+            f"Restante: R$ {venda.total_restante:.2f}")
 
-   - calcular_totais(venda_id: int) -> dict:
-     * Retorna: subtotal, desconto_valor, desconto_percentual, total, total_pago, troco, falta_pagar
+    elif venda.status == 'em_andamento':
+        resp = QMessageBox.question(self, "Venda em Andamento",
+            f"Existe uma venda em andamento com {len(venda.itens)} "
+            f"item(ns) no valor de R$ {venda.total:.2f}.\n\nDeseja recuperá-la?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if resp == QMessageBox.StandardButton.Yes:
+            self._restaurar_venda(venda)
+        else:
+            from atalaia.modules.pdv.service import cancelar_venda
+            cancelar_venda(venda.id)  # soft-delete, sem mexer no estoque
+```
 
-   - adicionar_pagamento(venda_id: int, forma: str, valor: Decimal) -> PagamentoVenda:
-     * Venda deve estar 'aberta'
-     * Cria PagamentoVenda
-     * Calcula troco se forma='dinheiro' e soma pagamentos > total
+```python
+def _restaurar_venda(self, venda):
+    """Preenche a tela do PDV com os dados da venda recuperada."""
+    self._venda_atual_id = venda.id
+    self._itens = venda.itens  # lista de dicts
+    self._pagamentos_parciais = venda.pagamentos  # lista de pagamentos já feitos
+    self._atualizar_lista_itens()
+    self._atualizar_totais()
+    if self._pagamentos_parciais:
+        self._entrar_modo_finalizacao()
+```
 
-   - finalizar_venda(venda_id: int) -> Venda:
-     * Verifica soma dos pagamentos >= total (PagamentoInsuficienteError)
-     * Para cada item: dar_baixa_estoque(produto_id, quantidade) via UPDATE atômico
-     * Registra pagamentos no caixa via caixa_service.registrar_pagamento_caixa() para cada forma
-     * Seta status='finalizada', forma_pagamento_principal (forma com maior valor)
-     * Toda operação numa única sessão (atômica)
+---
 
-   - cancelar_venda(venda_id: int) -> None:
-     * Só vendas 'abertas' podem ser canceladas (VendaJaFinalizadaError se finalizada)
-     * Seta status='cancelada' (não precisa reverter estoque pois baixa só acontece ao finalizar)
+## PARTE 2 — Layout reformulado do PDV
 
-   - registrar_devolucao(venda_id: int, itens: list[dict], tipo: str, motivo: str, forma_reembolso: str | None) -> Devolucao:
-     * Venda deve estar 'finalizada'
-     * Valida que quantidade devolvida <= quantidade comprada por item (DevolucaoInvalidaError)
-     * Para cada item devolvido: dar_entrada_estoque(produto_id, quantidade) via UPDATE atômico
-     * Para troca: produto_substituto_id obrigatório, dar_baixa_estoque(substituto, quantidade)
-     * valor_reembolso = soma(item.quantidade * item.preco_unitario) com desconto proporcional
-     * Tudo atômico numa sessão
+### 2.1 Estrutura geral da tela
 
-   - listar_vendas(status: str | None, data_de: date | None, data_ate: date | None) -> list[Venda]
-   - obter_venda(venda_id: int) -> Venda: com joinedload de itens, pagamentos, cliente
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│  FRENTE DE CAIXA — ATALAIA          Cód. Venda: 0059        Fechar │
+├─────────────────────────────────────────────────────────────────────┤
+│ F2 Procurar │ F3 Busca Cliente │ F4 Cancela Item │ F5 Cancela      │
+│ Venda │ F6 Consulta Preço │ F7 Finaliza Venda │ F8 Importar Orç.  │
+├───────────────────────────────────┬─────────────────────────────────┤
+│                                   │  Cód. Barras / Produto:         │
+│  LISTA DE ITENS DA VENDA          │  [_____________________________]│
+│  (fonte 16pt, tabela grande)      │                                 │
+│                                   │  Qtd:    [___] X  R$ [_______] │
+│  # | Produto | Qtd | Preço | Tot  │  Desc:   [___] %  Tot:[_______]│
+│  1 | sapato  |  1  | 3,00  | 3,00 │                    [  LANÇAR  ] │
+│  2 | ...     |                   │                                 │
+│  ...                              │  ─────────────────────────────  │
+│                                   │  TOTAL DA VENDA:                │
+│                                   │  ┌─────────────────────────┐   │
+│                                   │  │        R$ 3,00          │   │
+│                                   │  │  (fonte 48pt, destaque) │   │
+│                                   │  └─────────────────────────┘   │
+│                                   │                                 │
+│                                   │  ─────────────────────────────  │
+│                                   │  PAGAMENTO:                     │
+│                                   │  [Dinheiro▼] R$[_______] [+]  │
+│                                   │  Pago: R$ 0,00                  │
+│                                   │  Restante: R$ 3,00              │
+│                                   │  Troco: R$ 0,00                 │
+│                                   │  [  FINALIZAR VENDA (F7)  ]    │
+└───────────────────────────────────┴─────────────────────────────────┘
+```
 
-PARTE 3 — UI
+### 2.2 Barra de atalhos
 
-10. Criar src/atalaia/modules/pdv/ui/__init__.py (vazio).
+Barra horizontal fixa no topo (abaixo do título) com os atalhos visíveis:
 
-11. Criar src/atalaia/modules/pdv/ui/tela_pdv.py com TelaPDV(QWidget) — abre em fullscreen:
+```python
+ATALHOS = [
+    ("F2", "Procurar"),
+    ("F3", "Busca Cliente"),
+    ("F4", "Cancela Item"),
+    ("F5", "Cancela Venda"),
+    ("F6", "Consulta Preço"),
+    ("F7", "Finaliza Venda"),
+    ("F8", "Importar Orçamento"),
+]
+```
 
-    Layout em dois painéis horizontais:
+Exibir como labels com separador `│` entre eles. Estilo compacto, fonte 11pt.
 
-    Painel esquerdo (lista de itens da venda atual):
-    - Label no topo: "VENDA #ID | Cliente: Nome ou Anônimo | Caixa: Aberto"
-    - QTableView de itens: Produto, Qtd, Preço Unit., Subtotal; botão Remover por linha
-    - Campo de busca de produto (foco automático ao abrir): aceita código de barras via leitor (Enter confirma) ou texto para busca por nome
-    - Campo Quantidade (default 1)
-    - Botão "Adicionar" (ou Enter no campo de busca)
-    - Ao não encontrar produto: mesmo fluxo de Entrada e Orçamento (oferecer cadastrar)
+Instalar os atalhos via `QShortcut`:
+```python
+from PySide6.QtGui import QShortcut, QKeySequence
 
-    Painel direito (totais e pagamento):
-    - Botão "Importar Orçamento": abre DialogoImportarOrcamento
-    - Cliente (opcional): campo busca + botão "+" para cadastrar
-    - Seção Desconto:
-      * Campo "R$" e campo "%" lado a lado, sincronizados (digitar num atualiza o outro automaticamente)
-      * Botão "Aplicar Desconto"
-    - Totais: Subtotal, Desconto, TOTAL em destaque (fonte grande)
-    - Seção Pagamento:
-      * 4 botões rápidos: 💵 Dinheiro | 📱 PIX | 💳 Débito | 💳 Crédito
-      * Ao clicar: abre campo de valor para aquela forma
-      * Lista de pagamentos adicionados (forma + valor + botão remover)
-      * Campo "Valor pago" e "Troco" (calculado automaticamente, em destaque quando dinheiro)
-    - Botão "FINALIZAR VENDA" (verde, grande, destaque)
-    - Botão "CANCELAR VENDA" (vermelho, menor)
-    - Botão "DEVOLUÇÃO" (abre DialogoDevolucao com venda finalizada)
-    - Botão ESC/Sair fullscreen
+QShortcut(QKeySequence("F2"), self).activated.connect(self._abrir_busca_produto)
+QShortcut(QKeySequence("F3"), self).activated.connect(self._buscar_cliente)
+QShortcut(QKeySequence("F4"), self).activated.connect(self._cancelar_item)
+QShortcut(QKeySequence("F5"), self).activated.connect(self._cancelar_venda)
+QShortcut(QKeySequence("F6"), self).activated.connect(self._consultar_preco)
+QShortcut(QKeySequence("F7"), self).activated.connect(self._finalizar_venda)
+QShortcut(QKeySequence("F8"), self).activated.connect(self._importar_orcamento)
+```
 
-12. Criar src/atalaia/modules/pdv/ui/dialogo_importar_orcamento.py com DialogoImportarOrcamento(QDialog):
-    - Lista orçamentos com status 'aberto' e 'aprovado'
-    - Colunas: Nº, Cliente, Data, Validade, Total, Status
-    - Duplo clique ou botão Importar seleciona o orçamento
-    - Orçamentos vencidos em vermelho mas ainda importáveis (operador decide)
+### 2.3 Lista de itens da venda
 
-13. Criar src/atalaia/modules/pdv/ui/dialogo_devolucao.py com DialogoDevolucao(QDialog):
-    - Busca venda por ID ou data
-    - Mostra itens da venda selecionada
-    - Operador marca quais itens devolver e quantidade
-    - Tipo: Troca ou Reembolso
-    - Se Troca: campo produto substituto por item
-    - Motivo (obrigatório)
-    - Se Reembolso: forma de reembolso
+`QTableWidget` com fonte 16pt:
+```python
+fonte = QFont()
+fonte.setPointSize(16)
+self._tabela_itens.setFont(fonte)
+self._tabela_itens.verticalHeader().setDefaultSectionSize(36)
+```
 
-14. Atualizar main_window.py:
-    - Item PDV no sidebar abre TelaPDV em fullscreen (showFullScreen())
-    - Ao fechar TelaPDV (ESC): volta para main_window normal
-    - Tecla F11 no sidebar também abre PDV
+Colunas: `#` (40px), `Produto` (expansível), `Qtd` (60px), `Preço` (100px),
+`Desc` (70px), `Total` (100px).
 
-PARTE 4 — Testes
+Linha selecionada destacada. Duplo clique na linha abre edição de quantidade.
 
-15. Criar tests/test_pdv_service.py:
-    - iniciar_venda sem caixa aberto levanta CaixaNaoAbertoError
-    - adicionar_item congela preco_unitario com obter_preco_vigente()
-    - aplicar_desconto: valor R$5 numa venda de R$37 resulta em percentual correto
-    - aplicar_desconto: percentual 5% numa venda de R$37 resulta em valor correto
-    - finalizar_venda: estoque baixado atomicamente, pagamentos registrados no caixa, status='finalizada'
-    - finalizar_venda com pagamento insuficiente levanta PagamentoInsuficienteError
-    - cancelar_venda finalizada levanta VendaJaFinalizadaError
-    - registrar_devolucao: estoque retorna, produto substituto baixado (troca)
-    - registrar_devolucao com quantidade maior que comprada levanta DevolucaoInvalidaError
+### 2.4 Área de entrada de produto
 
-16. Criar tests/test_ui_pdv.py (pytest-qt):
-    - smoke: TelaPDV instancia sem erro (com caixa mockado como aberto)
-    - smoke: DialogoImportarOrcamento abre sem erro
-    - smoke: DialogoDevolucao abre sem erro
-    - campos R$ e % sincronizam: digitar 5.00 em R$ com subtotal 37.00 → % = 13.51
+**Campo de código de barras/produto:**
+- `QLineEdit` principal, sempre com foco quando PDV está em modo de digitação
+- Ao pressionar Enter com código de barras → busca por código exato
+- Se não encontrar por código → abre `DialogoBuscaProduto` automaticamente
+- Após selecionar produto (por código ou busca): cursor vai para campo **Quantidade**
 
-17. Atualizar CLAUDE.md: adicionar pagamentos_venda, devolucoes, itens_devolucao no schema; documentar que finalizar_venda é a única operação que baixa estoque no PDV (não adicionar_item).
+**Campo Quantidade:**
+- `QSpinBox` (sem scroll do mouse — usar `SpinBoxSemScroll` já criado)
+- Valor padrão: 1
+- Ao pressionar Enter: adiciona o item à venda e retorna foco para campo de código
 
-CRITÉRIOS DE ACEITE
-- Migration com down_revision correto
-- finalizar_venda é transação atômica: baixa estoque + registra pagamentos no caixa + muda status, tudo ou nada
-- adicionar_item NÃO baixa estoque (só finalizar_venda faz isso)
-- Sincronização R$ ↔ % no desconto funciona nos dois sentidos
-- Troco calculado automaticamente para pagamento em dinheiro
-- pytest passa em todos os testes novos e existentes (116 passed, 5 skipped era o estado anterior)
+**Botão LANÇAR:**
+- Equivalente a pressionar Enter no campo Quantidade
+- Adiciona item e retorna foco para código de barras
 
-Mostre o plano antes de criar os arquivos.
+### 2.5 Total da venda em destaque
+
+```python
+self._label_total = QLabel("R$ 0,00")
+self._label_total.setStyleSheet("""
+    QLabel {
+        font-size: 48px;
+        font-weight: bold;
+        color: #FF6600;
+        background: #1a1a1a;
+        border: 2px solid #FF6600;
+        border-radius: 8px;
+        padding: 8px 16px;
+    }
+""")
+self._label_total.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+```
+
+### 2.6 Tamanho de fonte configurável
+
+Em `config_local.py`, seção `[pdv]`, chave `fonte_itens` (padrão: 16).
+Carregar no início do PDV:
+```python
+tamanho_fonte = int(config.get("pdv", "fonte_itens", fallback="16"))
+```
+
+---
+
+## PARTE 3 — Busca de produto reformulada
+
+Substituir o dropdown atual por `DialogoBuscaProduto(QDialog)`:
+
+```python
+class DialogoBuscaProduto(QDialog):
+    produto_selecionado = Signal(dict)  # emite dict do produto
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Buscar Produto")
+        self.setMinimumSize(700, 500)
+
+        # Campo de busca
+        self._busca = QLineEdit()
+        self._busca.setPlaceholderText("Digite o nome ou código do produto...")
+        self._busca.textChanged.connect(self._filtrar)
+
+        # Tabela de resultados
+        self._tabela = QTableWidget()
+        self._tabela.setColumnCount(4)
+        self._tabela.setHorizontalHeaderLabels(
+            ["Código", "Produto", "Estoque", "Preço"]
+        )
+        self._tabela.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self._tabela.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self._tabela.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._tabela.doubleClicked.connect(self._selecionar)
+        fonte = QFont()
+        fonte.setPointSize(13)
+        self._tabela.setFont(fonte)
+        self._tabela.verticalHeader().setDefaultSectionSize(32)
+
+        # Instruções
+        instrucoes = QLabel(
+            "Duplo clique ou Enter para selecionar  │  ESC para fechar"
+        )
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._busca)
+        layout.addWidget(self._tabela)
+        layout.addWidget(instrucoes)
+
+        # Atalho Enter para selecionar linha atual
+        QShortcut(QKeySequence("Return"), self).activated.connect(self._selecionar)
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self.reject)
+
+        self._carregar_produtos()
+        self._busca.setFocus()
+
+    def _carregar_produtos(self):
+        from atalaia.modules.pdv.service import listar_produtos_ativos
+        self._produtos = listar_produtos_ativos()
+        self._preencher_tabela(self._produtos)
+
+    def _filtrar(self, texto: str):
+        termo = texto.strip().lower()
+        if not termo:
+            self._preencher_tabela(self._produtos)
+            return
+        filtrados = [
+            p for p in self._produtos
+            if termo in p["nome"].lower() or termo in str(p["codigo"])
+        ]
+        self._preencher_tabela(filtrados)
+
+    def _preencher_tabela(self, produtos: list):
+        self._tabela.setRowCount(0)
+        for p in produtos:
+            row = self._tabela.rowCount()
+            self._tabela.insertRow(row)
+            self._tabela.setItem(row, 0, QTableWidgetItem(str(p["codigo"])))
+            self._tabela.setItem(row, 1, QTableWidgetItem(p["nome"]))
+            self._tabela.setItem(row, 2, QTableWidgetItem(str(p["estoque"])))
+            self._tabela.setItem(row, 3,
+                QTableWidgetItem(f"R$ {p['preco']:.2f}".replace(".", ",")))
+
+    def _selecionar(self):
+        row = self._tabela.currentRow()
+        if row < 0:
+            return
+        # Recuperar produto correspondente
+        codigo = self._tabela.item(row, 0).text()
+        produto = next((p for p in self._produtos
+                       if str(p["codigo"]) == codigo), None)
+        if produto:
+            self.produto_selecionado.emit(produto)
+            self.accept()
+```
+
+---
+
+## PARTE 4 — Fluxo de adição de produto
+
+```python
+def _on_codigo_enter(self):
+    """Chamado ao pressionar Enter no campo de código de barras."""
+    codigo = self._campo_codigo.text().strip()
+    if not codigo:
+        self._abrir_busca_produto()
+        return
+
+    produto = buscar_produto_por_codigo(codigo)
+    if produto:
+        self._produto_selecionado = produto
+        self._campo_codigo.setText(produto["nome"])
+        self._campo_qtd.setValue(1)
+        self._campo_qtd.setFocus()
+        self._campo_qtd.selectAll()
+    else:
+        # Código não encontrado: abrir busca
+        self._abrir_busca_produto(prefiltro=codigo)
+
+def _on_produto_selecionado_da_busca(self, produto: dict):
+    """Chamado quando DialogoBuscaProduto emite produto_selecionado."""
+    self._produto_selecionado = produto
+    self._campo_codigo.setText(produto["nome"])
+    self._campo_qtd.setValue(1)
+    self._campo_qtd.setFocus()
+    self._campo_qtd.selectAll()
+
+def _lancar_item(self):
+    """Chamado ao pressionar Enter no campo Qtd ou clicar LANÇAR."""
+    if not self._produto_selecionado:
+        return
+    qtd = self._campo_qtd.value()
+    if qtd <= 0:
+        return
+
+    item = {
+        "produto_id": self._produto_selecionado["id"],
+        "codigo": self._produto_selecionado["codigo"],
+        "nome": self._produto_selecionado["nome"],
+        "preco_unitario": self._produto_selecionado["preco"],
+        "quantidade": qtd,
+        "desconto_pct": self._campo_desc.value(),
+    }
+    item["total"] = item["preco_unitario"] * qtd * (1 - item["desconto_pct"] / 100)
+
+    self._itens.append(item)
+    self._salvar_estado_venda()  # persistir imediatamente
+    self._atualizar_lista_itens()
+    self._atualizar_totais()
+
+    # Limpar e retornar foco para código
+    self._produto_selecionado = None
+    self._campo_codigo.clear()
+    self._campo_codigo.setFocus()
+    self._campo_qtd.setValue(1)
+    self._campo_desc.setValue(0)
+```
+
+---
+
+## PARTE 5 — Pagamento misto
+
+### 5.1 Interface de pagamento
+
+Área de pagamento com suporte a múltiplos métodos:
+
+```
+PAGAMENTO:
+[Dinheiro ▼]  R$ [__________]  [+ Adicionar]
+
+Pagamentos registrados:
+┌────────────────┬────────────┬───┐
+│ Dinheiro       │ R$ 150,00  │ ✕ │
+└────────────────┴────────────┴───┘
+
+Total da venda:  R$ 200,00
+Total pago:      R$ 150,00
+Restante:        R$ 50,00    ← em vermelho se > 0
+Troco:           R$ 0,00     ← em verde se > 0
+
+[FINALIZAR VENDA (F7)]  ← só habilitado quando restante = 0
+```
+
+### 5.2 Lógica de pagamento
+
+```python
+def _adicionar_pagamento(self):
+    forma = self._combo_forma.currentText()
+    valor = self._campo_valor_pago.value()
+    if valor <= 0:
+        return
+
+    total_venda = self._calcular_total()
+    total_ja_pago = sum(p["valor"] for p in self._pagamentos_parciais)
+
+    # Se valor > restante: registrar apenas o restante + troco
+    restante = total_venda - total_ja_pago
+    if valor > restante and forma == "Dinheiro":
+        troco = valor - restante
+        self._pagamentos_parciais.append({"forma": forma, "valor": valor})
+        self._troco = troco
+    else:
+        self._pagamentos_parciais.append({"forma": forma, "valor": valor})
+        self._troco = 0
+
+    # Persistir pagamento parcial no banco
+    self._registrar_pagamento_parcial(forma, valor)
+    self._atualizar_display_pagamentos()
+    self._campo_valor_pago.setValue(0)
+    self._campo_valor_pago.setFocus()
+
+def _atualizar_display_pagamentos(self):
+    total_pago = sum(p["valor"] for p in self._pagamentos_parciais)
+    total_venda = self._calcular_total()
+    restante = max(0, total_venda - total_pago)
+    troco = max(0, total_pago - total_venda)
+
+    self._label_total_pago.setText(f"R$ {total_pago:.2f}".replace(".", ","))
+    self._label_restante.setText(f"R$ {restante:.2f}".replace(".", ","))
+    self._label_troco.setText(f"R$ {troco:.2f}".replace(".", ","))
+
+    # Colorir restante em vermelho, troco em verde
+    self._label_restante.setStyleSheet(
+        "color: #FF4444;" if restante > 0 else "color: #44FF44;"
+    )
+    self._label_troco.setStyleSheet(
+        "color: #44FF44;" if troco > 0 else ""
+    )
+
+    # Habilitar botão Finalizar apenas quando quitado
+    self._btn_finalizar.setEnabled(restante <= 0.01)  # tolerância de 1 centavo
+```
+
+### 5.3 Finalização completa
+
+```python
+def _finalizar_venda(self):
+    if self._calcular_restante() > 0.01:
+        QMessageBox.warning(self, "Pagamento Incompleto",
+            f"Ainda falta R$ {self._calcular_restante():.2f} para quitar a venda.")
+        return
+
+    # Baixar estoque de cada item
+    for item in self._itens:
+        baixar_estoque(item["produto_id"], item["quantidade"])
+
+    # Finalizar venda no banco
+    finalizar_venda(
+        venda_id=self._venda_atual_id,
+        pagamentos=self._pagamentos_parciais,
+        troco=self._troco,
+    )
+
+    QMessageBox.information(self, "Venda Finalizada",
+        f"Venda #{self._venda_atual_id} finalizada com sucesso!\n"
+        f"Troco: R$ {self._troco:.2f}".replace(".", ","))
+
+    self._nova_venda()
+```
+
+---
+
+## PARTE 6 — F8 Importar Orçamento
+
+```python
+def _importar_orcamento(self):
+    """Abre dialog para selecionar orçamento aprovado e importar itens."""
+    from atalaia.modules.pdv.ui.dialogo_importar_orcamento import DialogoImportarOrcamento
+    dlg = DialogoImportarOrcamento(parent=self)
+    dlg.orcamento_selecionado.connect(self._on_orcamento_importado)
+    dlg.exec()
+
+def _on_orcamento_importado(self, itens: list[dict]):
+    """Adiciona itens do orçamento à venda atual."""
+    for item in itens:
+        self._itens.append(item)
+    self._salvar_estado_venda()
+    self._atualizar_lista_itens()
+    self._atualizar_totais()
+```
+
+Criar `DialogoImportarOrcamento` simples:
+- Lista de orçamentos aprovados (número, cliente, valor, data)
+- Duplo clique seleciona e emite `orcamento_selecionado` com lista de itens
+- Verificar se os produtos do orçamento ainda existem e têm estoque
+
+---
+
+## Critérios de aceite
+- [ ] Venda em andamento salva no banco a cada item adicionado
+- [ ] Ao reiniciar com venda `em_andamento`: pergunta recuperar/cancelar
+- [ ] Ao reiniciar com venda `em_finalizacao`: recupera automaticamente sem pergunta
+- [ ] Cancelar venda pendente não mexe no estoque
+- [ ] Barra de atalhos visível com F2–F8 funcionando
+- [ ] F2 abre `DialogoBuscaProduto`
+- [ ] `DialogoBuscaProduto` filtra em tempo real por nome e código
+- [ ] Duplo clique ou Enter seleciona produto na busca
+- [ ] Após selecionar produto: foco vai para campo Quantidade
+- [ ] Enter no campo Quantidade lança o item e retorna foco para código
+- [ ] Lista de itens com fonte 16pt (configurável em `config.ini`)
+- [ ] Total da venda em 48pt, destacado
+- [ ] Pagamento misto: até 3 formas diferentes por venda
+- [ ] Troco calculado corretamente ao pagar com dinheiro
+- [ ] Restante exibido em vermelho quando > 0
+- [ ] Botão Finalizar desabilitado enquanto restante > 0
+- [ ] Estoque baixado apenas na finalização completa
+- [ ] F8 importa itens de orçamento aprovado para a venda atual
+- [ ] Zero regressões nos testes existentes
+
+## Testes
+Criar `tests/test_pdv_reformulado.py`:
+- Teste de `_calcular_restante` com pagamento único e múltiplos pagamentos
+- Teste de que finalizar venda com restante > 0 lança erro/retorna False
+- Teste de `buscar_venda_pendente` com banco vazio (retorna None)
+- Teste de `cancelar_venda` não altera estoque
+- Teste de `salvar_estado_venda` persiste itens corretamente
+- Smoke test de `DialogoBuscaProduto`
+- Smoke test de `DialogoImportarOrcamento`
+
+Após tudo: `python -m pytest -v` — zero regressões.
+
+## Restrições
+- `SpinBoxSemScroll` já existe em `widgets_numericos.py` — usar nos campos numéricos do PDV
+- Estoque baixado apenas em `finalizar_venda`, nunca antes
+- `salvar_estado_venda` deve ser atômico (UPDATE, não INSERT duplicado)
+- Migration revisada antes de `alembic upgrade head`
+- Manter padrões do CLAUDE.md

@@ -5,10 +5,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTime
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
@@ -105,7 +108,6 @@ class TelaConfiguracoes(QWidget):
         self._stack_sistema.addWidget(self._build_sistema())
         self.tabs.addTab(self._stack_sistema, "🔧 Sistema")
         self.tabs.addTab(self._build_clausulas(), "📋 Cláusulas")
-        self.tabs.addTab(self._build_atualizacao(), "🔄 Atualização")
         self.tabs.currentChanged.connect(self._on_aba_mudou)
         lay.addWidget(self.tabs)
 
@@ -325,6 +327,41 @@ class TelaConfiguracoes(QWidget):
 
         lay.addWidget(grp_docs)
 
+        # ── Grupo: Tema Visual ────────────────────────────────────────────────
+        from atalaia.utils.temas import TEMAS
+        grp_tema = QGroupBox("Tema Visual")
+        lay_tema = QVBoxLayout(grp_tema)
+
+        row_tema = QHBoxLayout()
+        row_tema.addWidget(QLabel("Tema:"))
+        self.iface_tema = QComboBox()
+        self.iface_tema.addItems(list(TEMAS.keys()))
+        row_tema.addWidget(self.iface_tema)
+        row_tema.addStretch()
+        btn_aplicar_tema = QPushButton("Aplicar Tema")
+        btn_aplicar_tema.clicked.connect(self._aplicar_tema)
+        row_tema.addWidget(btn_aplicar_tema)
+        lay_tema.addLayout(row_tema)
+
+        self._preview_tema = QFrame()
+        self._preview_tema.setFixedHeight(52)
+        self._preview_tema.setFrameShape(QFrame.StyledPanel)
+        self._lbl_prev_fundo = QLabel("Fundo")
+        self._lbl_prev_dest  = QLabel("Destaque")
+        self._lbl_prev_texto = QLabel("Texto")
+        for lbl in (self._lbl_prev_fundo, self._lbl_prev_dest, self._lbl_prev_texto):
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setFixedHeight(40)
+        row_prev = QHBoxLayout(self._preview_tema)
+        row_prev.setContentsMargins(4, 4, 4, 4)
+        row_prev.addWidget(self._lbl_prev_fundo)
+        row_prev.addWidget(self._lbl_prev_dest)
+        row_prev.addWidget(self._lbl_prev_texto)
+        lay_tema.addWidget(self._preview_tema)
+        lay.addWidget(grp_tema)
+
+        self.iface_tema.currentTextChanged.connect(self._atualizar_preview_tema)
+
         form = QFormLayout()
 
         self.iface_fonte_geral = QSpinBox()
@@ -365,6 +402,38 @@ class TelaConfiguracoes(QWidget):
         h = self.iface_altura_campo.value()
         self.iface_prev_label.setStyleSheet(f"font-size: {f}px;")
         self.iface_prev_input.setStyleSheet(f"font-size: {f}px; min-height: {h}px;")
+
+    def _atualizar_preview_tema(self, nome: str) -> None:
+        from atalaia.utils.temas import get_tema
+        t = get_tema(nome)
+        self._preview_tema.setStyleSheet(
+            f"background: {t['fundo_principal']}; border: 2px solid {t['destaque']};"
+            f" border-radius: 4px;"
+        )
+        self._lbl_prev_fundo.setStyleSheet(
+            f"background: {t['fundo_widget']}; color: {t['texto_secundario']};"
+            f" border-radius: 3px; font-size: 11px;"
+        )
+        self._lbl_prev_dest.setStyleSheet(
+            f"background: {t['destaque']}; color: white;"
+            f" border-radius: 3px; font-size: 11px; font-weight: bold;"
+        )
+        self._lbl_prev_texto.setStyleSheet(
+            f"background: {t['fundo_principal']}; color: {t['texto_principal']};"
+            f" border: 1px solid {t['borda']}; border-radius: 3px; font-size: 11px;"
+        )
+
+    def _aplicar_tema(self) -> None:
+        from atalaia.utils.temas import get_tema, gerar_stylesheet
+        from atalaia.config_local import set_tema
+        nome = self.iface_tema.currentText()
+        set_tema(nome)
+        QApplication.instance().setStyleSheet(gerar_stylesheet(get_tema(nome)))
+        QMessageBox.information(
+            self, "Tema Aplicado",
+            "Tema aplicado com sucesso.\n"
+            "Algumas mudanças podem requerer reiniciar o sistema.",
+        )
 
     def _selecionar_pasta_docs(self) -> None:
         from atalaia.config_local import set_pasta_docs
@@ -658,30 +727,47 @@ class TelaConfiguracoes(QWidget):
     # ── Aba 6: Sistema (protegida) ────────────────────────────────────────────
 
     def _build_sistema(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        conteudo = QWidget()
+        lay = QVBoxLayout(conteudo)
+        lay.setSpacing(16)
+        lay.setContentsMargins(16, 16, 16, 16)
 
-        # Seção: Conexão com Banco
+        # ── Grupo: Conexão com Banco ──────────────────────────────────────────
         grp_banco = QGroupBox("Conexão com Banco")
+        lay_banco = QVBoxLayout(grp_banco)
+
         form_banco = QFormLayout()
+        form_banco.setVerticalSpacing(12)
+        form_banco.setHorizontalSpacing(16)
+        form_banco.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
         self.sis_host = QLineEdit()
+        self.sis_host.setMinimumHeight(28)
         self.sis_porta = QSpinBox()
         self.sis_porta.setRange(1, 65535)
         self.sis_porta.setValue(3306)
+        self.sis_porta.setMinimumHeight(28)
         self.sis_usuario = QLineEdit()
+        self.sis_usuario.setMinimumHeight(28)
         self.sis_senha_banco = QLineEdit()
         self.sis_senha_banco.setEchoMode(QLineEdit.Password)
+        self.sis_senha_banco.setMinimumHeight(28)
 
         form_banco.addRow("Host:", self.sis_host)
         form_banco.addRow("Porta:", self.sis_porta)
         form_banco.addRow("Usuário:", self.sis_usuario)
         form_banco.addRow("Senha:", self.sis_senha_banco)
+        lay_banco.addLayout(form_banco)
 
         self._sis_lista_ips = QListWidget()
         self._sis_lista_ips.setMaximumHeight(100)
         self._sis_lista_ips.itemDoubleClicked.connect(
             lambda item: self.sis_host.setText(item.text())
         )
+        lay_banco.addWidget(QLabel("Servidores encontrados (duplo clique para preencher Host):"))
+        lay_banco.addWidget(self._sis_lista_ips)
 
         row_banco = QHBoxLayout()
         btn_scan = QPushButton("Buscar Servidores na Rede")
@@ -693,21 +779,21 @@ class TelaConfiguracoes(QWidget):
         row_banco.addWidget(btn_scan)
         row_banco.addWidget(btn_testar_conn)
         row_banco.addWidget(btn_salvar_conn)
-
-        lay_grp = QVBoxLayout()
-        lay_grp.addLayout(form_banco)
-        lay_grp.addWidget(QLabel("Servidores encontrados (duplo clique para preencher Host):"))
-        lay_grp.addWidget(self._sis_lista_ips)
-        lay_grp.addLayout(row_banco)
-        grp_banco.setLayout(lay_grp)
+        lay_banco.addLayout(row_banco)
         lay.addWidget(grp_banco)
 
-        # Seção: Backup
+        # ── Grupo: Backup ─────────────────────────────────────────────────────
         grp_backup = QGroupBox("Backup")
         lay_backup = QVBoxLayout(grp_backup)
+
         form_backup = QFormLayout()
+        form_backup.setVerticalSpacing(12)
+        form_backup.setHorizontalSpacing(16)
+        form_backup.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
         self.sis_pasta_backup = QLineEdit()
         self.sis_pasta_backup.setReadOnly(True)
+        self.sis_pasta_backup.setMinimumHeight(28)
         btn_pasta = QPushButton("Selecionar...")
         btn_pasta.clicked.connect(self._selecionar_pasta_backup)
         row_pasta = QHBoxLayout()
@@ -717,6 +803,7 @@ class TelaConfiguracoes(QWidget):
         self.sis_backup_auto = QCheckBox("Backup automático")
         self.sis_horario_backup = QTimeEdit(QTime(18, 0))
         self.sis_horario_backup.setDisplayFormat("HH:mm")
+        self.sis_horario_backup.setMinimumHeight(28)
 
         form_backup.addRow("Pasta destino:", row_pasta)
         form_backup.addRow("", self.sis_backup_auto)
@@ -742,30 +829,86 @@ class TelaConfiguracoes(QWidget):
         lay_backup.addLayout(row_bk)
         lay.addWidget(grp_backup)
 
-        # Seção: Parâmetros
+        # ── Grupo: Parâmetros do Sistema ──────────────────────────────────────
         grp_params = QGroupBox("Parâmetros do Sistema")
+        lay_params_v = QVBoxLayout(grp_params)
+
         form_params = QFormLayout()
+        form_params.setVerticalSpacing(12)
+        form_params.setHorizontalSpacing(16)
+        form_params.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
         self.sis_validade_orc = QSpinBox()
         self.sis_validade_orc.setRange(1, 365)
         self.sis_validade_orc.setValue(10)
+        self.sis_validade_orc.setMinimumHeight(28)
         self.sis_desconto_max = QSpinBox()
         self.sis_desconto_max.setRange(0, 100)
         self.sis_desconto_max.setValue(100)
+        self.sis_desconto_max.setMinimumHeight(28)
         self.sis_caixa_individual = QCheckBox("Caixa individual por PC")
+
         form_params.addRow("Validade padrão orçamento (dias):", self.sis_validade_orc)
         form_params.addRow("Desconto máximo global (%):", self.sis_desconto_max)
         form_params.addRow("", self.sis_caixa_individual)
+        lay_params_v.addLayout(form_params)
 
         btn_salvar_params = QPushButton("Salvar Parâmetros")
         btn_salvar_params.clicked.connect(self._salvar_params)
-        lay_params_v = QVBoxLayout()
-        lay_params_v.addLayout(form_params)
         lay_params_v.addWidget(btn_salvar_params)
-        grp_params.setLayout(lay_params_v)
         lay.addWidget(grp_params)
 
+        # ── Grupo: Atualização Automática ─────────────────────────────────────
+        grp_atu = QGroupBox("Atualização Automática")
+        lay_atu = QVBoxLayout(grp_atu)
+
+        form_atu = QFormLayout()
+        form_atu.setVerticalSpacing(12)
+        form_atu.setHorizontalSpacing(16)
+        form_atu.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form_atu.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+
+        self.sis_atu_owner = QLineEdit()
+        self.sis_atu_owner.setPlaceholderText("ex: meuusuario")
+        self.sis_atu_owner.setMinimumHeight(28)
+        self.sis_atu_repo = QLineEdit()
+        self.sis_atu_repo.setPlaceholderText("ex: atalaia")
+        self.sis_atu_repo.setMinimumHeight(28)
+        self.sis_atu_token = QLineEdit()
+        self.sis_atu_token.setEchoMode(QLineEdit.Password)
+        self.sis_atu_token.setPlaceholderText("Opcional — somente para repositório privado")
+        self.sis_atu_token.setMinimumHeight(28)
+        self.sis_atu_verificar = QCheckBox("Verificar atualizações ao iniciar")
+        self.sis_atu_verificar.setChecked(True)
+
+        form_atu.addRow("Owner do GitHub:", self.sis_atu_owner)
+        form_atu.addRow("Nome do repositório:", self.sis_atu_repo)
+        form_atu.addRow("Token (opcional):", self.sis_atu_token)
+        form_atu.addRow("", self.sis_atu_verificar)
+        lay_atu.addLayout(form_atu)
+
+        try:
+            from atalaia.version import __version__
+            lbl_versao = QLabel(f"Versão atual: {__version__}")
+        except Exception:
+            lbl_versao = QLabel("Versão atual: —")
+        lbl_versao.setStyleSheet("color: #888; font-size: 11px;")
+        lay_atu.addWidget(lbl_versao)
+
+        row_atu = QHBoxLayout()
+        btn_verificar_agora = QPushButton("🔍 Verificar Agora")
+        btn_verificar_agora.clicked.connect(self._verificar_atualizacao_agora)
+        btn_salvar_atu = QPushButton("Salvar")
+        btn_salvar_atu.clicked.connect(self._salvar_atualizacao)
+        row_atu.addWidget(btn_verificar_agora)
+        row_atu.addWidget(btn_salvar_atu)
+        row_atu.addStretch()
+        lay_atu.addLayout(row_atu)
+        lay.addWidget(grp_atu)
+
         lay.addStretch()
-        return w
+        scroll.setWidget(conteudo)
+        return scroll
 
     def _buscar_servidores(self) -> None:
         dlg = QProgressDialog("Varrendo rede...", "Cancelar", 0, 0, self)
@@ -894,50 +1037,13 @@ class TelaConfiguracoes(QWidget):
         self._tela_clausulas = TelaClausulas()
         return self._tela_clausulas
 
-    # ── Aba 8: Atualização ────────────────────────────────────────────────────
-
-    def _build_atualizacao(self) -> QWidget:
-        w = QWidget()
-        lay = QVBoxLayout(w)
-
-        grp = QGroupBox("Repositório GitHub")
-        form = QFormLayout(grp)
-        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-
-        self.atu_owner = QLineEdit()
-        self.atu_owner.setPlaceholderText("ex: meuusuario")
-        self.atu_repo = QLineEdit()
-        self.atu_repo.setPlaceholderText("ex: atalaia")
-        self.atu_token = QLineEdit()
-        self.atu_token.setEchoMode(QLineEdit.Password)
-        self.atu_token.setPlaceholderText("Opcional — somente para repositório privado")
-        self.atu_verificar = QCheckBox("Verificar atualizações ao iniciar")
-        self.atu_verificar.setChecked(True)
-
-        form.addRow("Owner do GitHub:", self.atu_owner)
-        form.addRow("Nome do repositório:", self.atu_repo)
-        form.addRow("Token (opcional):", self.atu_token)
-        form.addRow("", self.atu_verificar)
-        lay.addWidget(grp)
-
-        row = QHBoxLayout()
-        btn_verificar_agora = QPushButton("Verificar Agora")
-        btn_verificar_agora.clicked.connect(self._verificar_atualizacao_agora)
-        btn_salvar = QPushButton("Salvar")
-        btn_salvar.clicked.connect(self._salvar_atualizacao)
-        row.addWidget(btn_verificar_agora)
-        row.addWidget(btn_salvar)
-        lay.addLayout(row)
-        lay.addStretch()
-        return w
-
     def _salvar_atualizacao(self) -> None:
         cfg = self._cfg
-        cfg.set("atualizacao", "owner", self.atu_owner.text().strip())
-        cfg.set("atualizacao", "repo", self.atu_repo.text().strip())
-        cfg.set("atualizacao", "token", self.atu_token.text().strip())
+        cfg.set("atualizacao", "owner", self.sis_atu_owner.text().strip())
+        cfg.set("atualizacao", "repo", self.sis_atu_repo.text().strip())
+        cfg.set("atualizacao", "token", self.sis_atu_token.text().strip())
         cfg.set("atualizacao", "verificar_ao_iniciar",
-                "true" if self.atu_verificar.isChecked() else "false")
+                "true" if self.sis_atu_verificar.isChecked() else "false")
         cfg.save()
         QMessageBox.information(self, "Salvo", "Configurações de atualização salvas.")
 
@@ -959,14 +1065,6 @@ class TelaConfiguracoes(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "Erro", str(e))
 
-    def _carregar_atualizacao(self) -> None:
-        cfg = self._cfg
-        self.atu_owner.setText(cfg.get("atualizacao", "owner", ""))
-        self.atu_repo.setText(cfg.get("atualizacao", "repo", ""))
-        self.atu_verificar.setChecked(
-            cfg.get("atualizacao", "verificar_ao_iniciar", "true").lower() == "true"
-        )
-
     # ── Carregamento inicial ──────────────────────────────────────────────────
 
     def _carregar_todos(self) -> None:
@@ -976,7 +1074,6 @@ class TelaConfiguracoes(QWidget):
         self._carregar_impressora()
         self._carregar_email()
         self._carregar_sistema()
-        self._carregar_atualizacao()
 
     def _carregar_empresa(self) -> None:
         try:
@@ -1008,7 +1105,7 @@ class TelaConfiguracoes(QWidget):
             pass
 
     def _carregar_interface(self) -> None:
-        from atalaia.config_local import get_pasta_docs
+        from atalaia.config_local import get_pasta_docs, get_tema_atual
         pasta = get_pasta_docs()
         self.docs_pasta.setText(str(pasta) if pasta else "")
 
@@ -1017,6 +1114,12 @@ class TelaConfiguracoes(QWidget):
         self.iface_fonte_pdv.setValue(int(cfg.get("interface", "fonte_tamanho_pdv", "14")))
         self.iface_fonte_titulo.setValue(int(cfg.get("interface", "fonte_tamanho_titulo", "16")))
         self.iface_altura_campo.setValue(int(cfg.get("interface", "campo_altura_minima", "30")))
+
+        tema_atual = get_tema_atual()
+        idx = self.iface_tema.findText(tema_atual)
+        if idx >= 0:
+            self.iface_tema.setCurrentIndex(idx)
+        self._atualizar_preview_tema(self.iface_tema.currentText())
 
     def _carregar_impressora(self) -> None:
         cfg = self._cfg
@@ -1078,3 +1181,9 @@ class TelaConfiguracoes(QWidget):
             self.sis_caixa_individual.setChecked(dados.get("caixa_individual", "false").lower() == "true")
         except Exception:
             pass
+
+        self.sis_atu_owner.setText(cfg.get("atualizacao", "owner", ""))
+        self.sis_atu_repo.setText(cfg.get("atualizacao", "repo", ""))
+        self.sis_atu_verificar.setChecked(
+            cfg.get("atualizacao", "verificar_ao_iniciar", "true").lower() == "true"
+        )
