@@ -22,9 +22,19 @@ a = Analysis(
         (str(ROOT / "tools"),       "tools"),
     ],
     hiddenimports=[
+        # stdlib necessários para alembic/logging
+        "logging.config",
+        "logging.handlers",
+        "configparser",
+        "importlib.metadata",
+        "importlib.resources",
+        # sqlalchemy
         "sqlalchemy.dialects.mysql",
         "sqlalchemy.dialects.mysql.mysqlconnector",
         "mysql.connector",
+        "mysql.connector.plugins",
+        "mysql.connector.plugins.mysql_native_password",
+        "mysql.connector.plugins.caching_sha2_password",
         "mysql.connector.locales.eng.client_error",
         "alembic",
         "alembic.config",
