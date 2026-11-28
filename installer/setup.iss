@@ -25,10 +25,10 @@ OutputBaseFilename=Atalaia_Instalador_v{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-WizardImageFile=compiler:WizModernImage.bmp
-WizardSmallImageFile=compiler:WizModernSmallImage.bmp
+WizardImageFile=compiler:WizClassicImage.bmp
+WizardSmallImageFile=compiler:WizClassicSmallImage.bmp
 PrivilegesRequired=admin
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExeName}
 SetupLogging=yes
@@ -55,7 +55,7 @@ Name: "{group}\{#AppName}";         Filename: "{app}\{#AppExeName}"
 Name: "{group}\Desinstalar {#AppName}"; Filename: "{uninstallexe}"
 
 [Tasks]
-Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos:"; Flags: checked
+Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos:"
 
 ; ── Código Pascal — wizard customizado ───────────────────────────────────────
 [Code]
@@ -233,7 +233,11 @@ begin
 
     // ── Passo 2: Configurar banco e importar dados ───────────────────────────
     SetupExePath := ExpandConstant('{app}\_setup\atalaia_setup.exe');
-    SetupArgs    := '--modo ' + BoolToStr(ModoServidor, 'servidor', 'cliente')
+    if ModoServidor then
+      SetupArgs := '--modo servidor'
+    else
+      SetupArgs := '--modo cliente';
+    SetupArgs := SetupArgs
                   + ' --db-host "' + DbHost + '"'
                   + ' --db-port "' + DbPort + '"'
                   + ' --db-user "' + DbUser + '"'
