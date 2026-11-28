@@ -77,6 +77,9 @@ class Produto(Base):
     itens_entrada: Mapped[list["ItemEntrada"]] = relationship(  # noqa: F821
         "ItemEntrada", back_populates="produto"
     )
+    historicos_estoque: Mapped[list["HistoricoEstoque"]] = relationship(
+        "HistoricoEstoque", back_populates="produto", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         CheckConstraint("estoque_atual >= 0", name="estoque_nao_negativo"),

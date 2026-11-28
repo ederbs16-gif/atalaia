@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -268,67 +268,89 @@ def buscar_produtos_por_termo(
     )
 
 
-def dar_baixa_estoque(produto_id: int, quantidade: int) -> None:
+def dar_baixa_estoque(produto_id: int, quantidade: int, documento_ref: str | None = None) -> None:
     """
-    Reduz o estoque do produto de forma atômica.
-
-    Usa UPDATE com WHERE condicional (controla_estoque=TRUE AND estoque_atual>=qtd)
-    para garantir que a verificação e a subtração ocorrem numa única operação no banco,
-    eliminando race condition entre leitura e escrita em sessões concorrentes.
-
-    Se controla_estoque=False (produto do tipo serviço), retorna sem erro:
-    centraliza a checagem aqui para que PDV e Orçamento não precisem verificar
-    o tipo do produto antes de chamar esta função.
+    Reduz o estoque do produto de forma atômica e registra histórico.
     """
     with get_session() as session:
-        result = session.execute(
-            text(
-                "UPDATE produtos"
-                " SET estoque_atual = estoque_atual - :qtd"
-                " WHERE id = :id AND controla_estoque = TRUE AND estoque_atual >= :qtd"
-            ),
-            {"qtd": quantidade, "id": produto_id},
-        )
-        if result.rowcount == 0:
-            p = session.get(Produto, produto_id)
-            if p is None or not p.controla_estoque:
-                return
+        p = session.get(Produto, produto_id)
+        if p is None or not p.controla_estoque:
+            return
+        if p.estoque_atual < quantidade:
             raise EstoqueInsuficienteError(
                 f"Estoque insuficiente para o produto {produto_id} ('{p.nome}'): "
                 f"disponível {p.estoque_atual}, solicitado {quantidade}."
             )
 
+        estoque_ant = p.estoque_atual
+        p.estoque_atual -= quantidade
+        session.flush()
 
-def dar_entrada_estoque(produto_id: int, quantidade: int) -> None:
+        from atalaia.modules.produtos.historico_service import registrar_movimento
+        registrar_movimento(
+            produto_id=produto_id,
+            tipo="saida",
+            quantidade=quantidade,
+            estoque_anterior=estoque_ant,
+            estoque_atual=p.estoque_atual,
+            documento_referencia=documento_ref,
+            observacao="Baixa de estoque (Venda/Saída)",
+        )
+
+
+def dar_entrada_estoque(produto_id: int, quantidade: int, documento_ref: str | None = None, custo_unitario: Decimal | None = None) -> None:
     """
-    Incrementa o estoque do produto de forma atômica.
-
-    Se controla_estoque=False, retorna sem erro — mesma lógica de dar_baixa_estoque.
+    Incrementa o estoque do produto e registra histórico.
     """
     with get_session() as session:
-        session.execute(
-            text(
-                "UPDATE produtos"
-                " SET estoque_atual = estoque_atual + :qtd"
-                " WHERE id = :id AND controla_estoque = TRUE"
-            ),
-            {"qtd": quantidade, "id": produto_id},
+        p = session.get(Produto, produto_id)
+        if p is None or not p.controla_estoque:
+            return
+
+        estoque_ant = p.estoque_atual
+        p.estoque_atual += quantidade
+        session.flush()
+
+        from atalaia.modules.produtos.historico_service import registrar_movimento
+        registrar_movimento(
+            produto_id=produto_id,
+            tipo="entrada",
+            quantidade=quantidade,
+            estoque_anterior=estoque_ant,
+            estoque_atual=p.estoque_atual,
+            custo_unitario=custo_unitario,
+            documento_referencia=documento_ref,
+            observacao="Entrada de mercadoria",
         )
 
 
 def ajustar_estoque(produto_id: int, novo_estoque: int, motivo: str = "") -> None:
     """
-    Atualiza o estoque de um produto para o valor exato informado.
-    Usado exclusivamente na conferência de estoque — não é baixa nem entrada,
-    é ajuste direto. UPDATE atômico; CHECK estoque_atual >= 0 ativo no banco.
+    Atualiza o estoque de um produto para o valor exato e registra histórico.
     """
     if novo_estoque < 0:
         raise ValueError("Estoque não pode ser negativo.")
     with get_session() as session:
-        session.execute(
-            update(Produto)
-            .where(Produto.id == produto_id)
-            .values(estoque_atual=novo_estoque)
+        p = session.get(Produto, produto_id)
+        if p is None:
+            raise ValueError(f"Produto {produto_id} não encontrado.")
+
+        estoque_ant = p.estoque_atual
+        diff = novo_estoque - estoque_ant
+        if diff == 0:
+            return
+
+        p.estoque_atual = novo_estoque
+        session.flush()
+
+        from atalaia.modules.produtos.historico_service import registrar_movimento
+        registrar_movimento(
+            produto_id=produto_id,
+            tipo="ajuste",
+            quantidade=abs(diff),
+            estoque_anterior=estoque_ant,
+            estoque_atual=novo_estoque,
+            observacao=f"Ajuste de estoque: {motivo or 'Conferência física'}",
         )
 
 

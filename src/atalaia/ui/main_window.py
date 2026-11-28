@@ -21,6 +21,7 @@ from atalaia.ui.icon_loader import load_icon
 from atalaia.modules.dashboard.ui.tela_dashboard import TelaDashboard
 from atalaia.modules.pdv.ui.tela_pdv import TelaPDV
 from atalaia.modules.produtos.ui.tela_produtos import TelaProdutos
+from atalaia.modules.produtos.ui.tela_historico import TelaHistoricoMovimentacao
 from atalaia.modules.clientes.ui.tela_clientes import TelaClientes
 from atalaia.modules.entrada_mercadorias.ui.tela_fornecedores import TelaFornecedores
 from atalaia.modules.entrada_mercadorias.ui.tela_entradas import TelaEntradas
@@ -69,11 +70,12 @@ _MENU = [
     ("Docs",         "config.svg"),
     ("Contratos",    "docs.svg"),
     ("Orçamentos",   "orcamento.svg"),
+    ("Histórico",    "relatorios.svg"),
     ("Relatórios",   "relatorios.svg"),
 ]
 
 _NOMES_PAGINA = ["Dashboard", "PDV", "Produtos", "Clientes", "Fornecedores",
-                 "Entradas", "Financeiro", "Docs", "Contratos", "Orçamentos", "Relatórios", "Configurações"]
+                 "Entradas", "Financeiro", "Docs", "Contratos", "Orçamentos", "Histórico", "Relatórios", "Configurações"]
 
 
 def _placeholder(texto: str) -> QLabel:
@@ -181,6 +183,7 @@ class MainWindow(QMainWindow):
             self.btn_docs,
             self.btn_contratos,
             self.btn_orcamentos,
+            self.btn_historico,
             self.btn_relatorios,
         ) = self._nav_buttons
 
@@ -225,8 +228,9 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(TelaServicos())                                            # 7 — Docs
         self._stack.addWidget(TelaContratos())                                           # 8
         self._stack.addWidget(TelaOrcamentos())                                          # 9
-        self._stack.addWidget(TelaRelatorios())                                          # 10
-        self._stack.addWidget(TelaConfiguracoes())                                       # 11
+        self._stack.addWidget(TelaHistoricoMovimentacao())                               # 10
+        self._stack.addWidget(TelaRelatorios())                                          # 11
+        self._stack.addWidget(TelaConfiguracoes())                                       # 12
 
     # ------------------------------------------------------------------
     # Navegação

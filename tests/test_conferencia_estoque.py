@@ -63,14 +63,19 @@ def test_ajustar_estoque_valor_exato():
     from atalaia.modules.produtos.service import ajustar_estoque
 
     session = MagicMock()
+    prod = MagicMock()
+    prod.estoque_atual = 10
+    session.get.return_value = prod
+
     cm = MagicMock()
     cm.__enter__ = MagicMock(return_value=session)
     cm.__exit__ = MagicMock(return_value=False)
 
-    with patch("atalaia.modules.produtos.service.get_session", return_value=cm):
+    with patch("atalaia.modules.produtos.service.get_session", return_value=cm), \
+         patch("atalaia.modules.produtos.historico_service.registrar_movimento") as mock_reg:
         ajustar_estoque(1, 20)
 
-    session.execute.assert_called_once()
+    mock_reg.assert_called_once()
 
 
 def test_ajustar_estoque_negativo_levanta_erro():
@@ -81,18 +86,23 @@ def test_ajustar_estoque_negativo_levanta_erro():
 
 
 def test_ajustar_estoque_nao_afeta_outros_produtos():
-    """O UPDATE usa WHERE id = :id — verificamos que apenas 1 execute() é chamado."""
+    """Verificamos que session.get é chamado para buscar o produto correto."""
     from atalaia.modules.produtos.service import ajustar_estoque
 
     session = MagicMock()
+    prod = MagicMock()
+    prod.estoque_atual = 10
+    session.get.return_value = prod
+
     cm = MagicMock()
     cm.__enter__ = MagicMock(return_value=session)
     cm.__exit__ = MagicMock(return_value=False)
 
-    with patch("atalaia.modules.produtos.service.get_session", return_value=cm):
+    with patch("atalaia.modules.produtos.service.get_session", return_value=cm), \
+         patch("atalaia.modules.produtos.historico_service.registrar_movimento"):
         ajustar_estoque(7, 15)
 
-    assert session.execute.call_count == 1
+    session.get.assert_called_once()
 
 
 # ─── Smoke UI: _SubAbaConferencia ─────────────────────────────────────────────
